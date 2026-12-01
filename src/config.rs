@@ -414,7 +414,7 @@ mod tests {
     #[test]
     fn axis_defaults_to_auto_and_old_horizontal_migrates() {
         let text = to_toml(&Config::default()).unwrap();
-        assert!(text.contains("version = 2"), "{text}");
+        assert!(text.contains(&format!("version = {CONFIG_VERSION}")), "{text}");
         assert!(text.contains("axis = \"auto\""), "{text}");
         // 0.1.12 wrote no version and axis = "horizontal" by default.
         let mut old: Config = toml::from_str("[workspace_swipe]\naxis = \"horizontal\"\n").unwrap();

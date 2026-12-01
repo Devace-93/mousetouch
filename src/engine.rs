@@ -111,7 +111,8 @@ struct PendingTap {
     fingers: usize,
     deadline: Instant,
     /// The window closed while a touch that began inside it was still down:
-    /// that touch decides (a second tap makes it a double tap).
+    /// that touch decides (a second tap makes it a double tap), until it has
+    /// lasted too long to be a tap (`deadline` then).
     held: bool,
 }
 
@@ -220,7 +221,7 @@ impl Engine {
 
     /// Earliest instant at which `tick` needs to run, if any.
     pub fn next_deadline(&self) -> Option<Instant> {
-        let tap = self.pending_tap.as_ref().filter(|p| !p.held).map(|p| p.deadline);
+        let tap = self.pending_tap.as_ref().map(|p| p.deadline);
         let scroll = self.scroll.next_deadline();
         match (tap, scroll) {
             (Some(a), Some(b)) => Some(a.min(b)),
@@ -230,10 +231,14 @@ impl Engine {
 
     /// Time-based work: fire single taps whose double-tap window expired.
     pub fn tick(&mut self, now: Instant) -> Result<()> {
+        let tap_max = Duration::from_millis(self.cfg.read().unwrap().taps.tap_max_ms);
         if let Some(p) = &mut self.pending_tap {
-            if now >= p.deadline && !p.held {
-                if self.session.as_ref().is_some_and(|s| s.start <= p.deadline) {
-                    p.held = true; // settled when that touch ends
+            if now >= p.deadline {
+                let second = if p.held { None } else { self.session.as_ref().filter(|s| s.start <= p.deadline) };
+                if let Some(s) = second {
+                    // Settled when that touch ends, or once it is too long for a tap.
+                    p.held = true;
+                    p.deadline = s.start + tap_max;
                 } else {
                     let fingers = p.fingers;
                     self.pending_tap = None;
@@ -503,7 +508,10 @@ impl Engine {
                 }
                 // A single tap that was waiting on this touch: unless this
                 // one completed a double tap, it happened after all.
-                let waiting = self.pending_tap.take_if(|p| p.held);
+                let mut waiting = self.pending_tap.take_if(|p| p.held);
+                if let Some(p) = waiting.take_if(|p| !is_tap || p.fingers != s.max_fingers) {
+                    self.fire_rule(GestureKind::Tap, p.fingers, None)?; // it came first
+                }
                 let doubled = is_tap && self.register_tap(s.max_fingers, s.start, now, Duration::from_millis(taps.double_tap_ms))?;
                 if let Some(p) = waiting.filter(|_| !doubled) {
                     self.fire_rule(GestureKind::Tap, p.fingers, None)?;
