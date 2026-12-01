@@ -420,6 +420,12 @@ through it (`MOUSETOUCH_FAKE_NAME` renames it so only a test config matches).
 also emulates scrolling, custom device names and IDs; `tools/VM-TESTING.md`
 is the checklist for trying a release on other distros in VMs.
 
+## To do
+
+- Scroll with two fingers moving vertically, as macOS does with this mouse, in
+  the daemon itself (a mouse paired straight to Linux, no bridge card). Two
+  fingers are used today for the workspace swipe and the pinch.
+
 ## Related work
 
 Other people have attacked the same problem; worth a look to compare approaches:
