@@ -1,0 +1,7 @@
+# Windows: link the C runtime statically, so mousetouch.exe is one file that
+# runs on a machine without the Visual C++ redistributable installed.
+[target.x86_64-pc-windows-msvc]
+rustflags = ["-C", "target-feature=+crt-static"]
+
+[target.aarch64-pc-windows-msvc]
+rustflags = ["-C", "target-feature=+crt-static"]

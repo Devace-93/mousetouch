@@ -41,6 +41,7 @@ const HEARTBEAT: Duration = Duration::from_secs(2);
 
 pub fn main() -> Result<()> {
     autostart::attach_console();
+    start::dpi_aware();
     let mut verbose = false;
     let mut cmd = String::from("run");
     let mut rest: Vec<String> = Vec::new();
