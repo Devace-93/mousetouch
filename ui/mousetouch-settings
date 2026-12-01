@@ -2283,14 +2283,14 @@ DEFAULTS = {
         "direction": "natural",
         "sensitivity": 0.4,
         # synthetic_fingers absent = auto (3 on GNOME, 4 elsewhere)
-        "activation_mm": 2.0,
+        "activation_mm": 9.0,
         "axis": "auto",
         # compositor_natural_scroll absent = auto
     },
     "pinch": {"enabled": True, "fingers": 2, "sensitivity": 1.5, "activation_mm": 3.0},
     "scroll": {"direction_debounce": True, "debounce_units": 40, "mode": "smooth", "speed": 1.0,
                "acceleration": 0.5, "momentum": True, "momentum_decay": 0.998},
-    "taps": {"tap_max_ms": 400, "tap_max_mm": 15.0, "tap_max_lift_speed": 80.0, "double_tap_ms": 500},
+    "taps": {"tap_max_ms": 400, "tap_max_mm": 5.0, "tap_max_lift_speed": 80.0, "double_tap_ms": 175},
     "gesture": [
         {"kind": "double_tap", "fingers": 2, "enabled": True, "action": {"type": "workspaces"}},
         {"kind": "tap", "fingers": 3, "enabled": True, "action": {"type": "apps"}},
@@ -2380,7 +2380,7 @@ def ACTION_HINT(t):
 # ---------------------------------------------------------------------------
 
 # Format version written here and by the daemon (src/config.rs CONFIG_VERSION).
-CONFIG_VERSION = 2
+CONFIG_VERSION = 3
 
 
 def load_config() -> dict:
@@ -2397,8 +2397,15 @@ def load_config() -> dict:
         cfg["gesture"] = [dict(g) for g in data["gesture"]]
     # Same migration as the daemon's config::migrate: up to 0.1.12 every
     # file got axis = "horizontal" (no version key), the old default.
-    if data.get("version", 0) < CONFIG_VERSION and cfg["workspace_swipe"].get("axis") == "horizontal":
+    if data.get("version", 0) < 2 and cfg["workspace_swipe"].get("axis") == "horizontal":
         cfg["workspace_swipe"]["axis"] = "auto"
+    # Version 3 (config::migrate again): values still at their old defaults
+    # take the ones measured on macOS.
+    if data.get("version", 0) < 3:
+        for section, key, old, new in (("workspace_swipe", "activation_mm", 2.0, 9.0), ("taps", "tap_max_mm", 15.0, 5.0),
+                                       ("taps", "double_tap_ms", 500, 175)):
+            if cfg[section].get(key) == old:
+                cfg[section][key] = new
     return cfg
 
 
@@ -3851,9 +3858,9 @@ class Window(Adw.ApplicationWindow):
         taps = self.cfg["taps"]
         grp = Adw.PreferencesGroup(title=_("Tap timing"))
         grp.add(spin_row(_("Tap max duration (ms)"), None, taps["tap_max_ms"], 50, 1000, 10, 0, lambda v: self._set("taps", "tap_max_ms", v)))
-        grp.add(spin_row(_("Tap max movement (mm)"), _("Fingertips roll 7-13 mm on the curved surface"), taps["tap_max_mm"], 0.5, 30, 0.5, 1, lambda v: self._set("taps", "tap_max_mm", v)))
+        grp.add(spin_row(_("Tap max movement (mm)"), None, taps["tap_max_mm"], 0.5, 30, 0.5, 1, lambda v: self._set("taps", "tap_max_mm", v)))
         grp.add(spin_row(_("Tap max lift speed (mm/s)"), _("Finger must be nearly still when it lifts; flicks are faster"), taps["tap_max_lift_speed"], 10, 400, 10, 0, lambda v: self._set("taps", "tap_max_lift_speed", v)))
-        grp.add(spin_row(_("Double tap window (ms)"), None, taps["double_tap_ms"], 100, 1000, 10, 0, lambda v: self._set("taps", "double_tap_ms", v)))
+        grp.add(spin_row(_("Double tap window (ms)"), None, taps["double_tap_ms"], 50, 1000, 5, 0, lambda v: self._set("taps", "double_tap_ms", v)))
         page.add(grp)
 
         gen = self.cfg["general"]
