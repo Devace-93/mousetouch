@@ -6,6 +6,29 @@
 //! touchpad so the compositor's native swipe gestures (with their animation
 //! and finger tracking) drive workspace switching. Taps and discrete swipes
 //! map to keyboard shortcuts, buttons or commands.
+//!
+//! On Windows none of that exists (reading the fingers there needs a signed
+//! driver). The Windows build is a companion to the MouseTouch Bridge card,
+//! which does the recognition itself: see `win/`.
+
+// No console window when Windows starts it at sign-in; `win::main` attaches to
+// the terminal when there is one, so the commands still print.
+#![cfg_attr(windows, windows_subsystem = "windows")]
+
+#[cfg(windows)]
+mod win;
+#[cfg(windows)]
+fn main() -> anyhow::Result<()> {
+    win::main()
+}
+
+// Everything below is the Linux daemon. The macro only puts a `cfg` on each
+// item, so the file reads (and diffs) as before.
+macro_rules! linux_only {
+    ($($item:item)*) => { $(#[cfg(target_os = "linux")] $item)* };
+}
+
+linux_only! {
 
 mod bluetooth;
 mod config;
@@ -723,3 +746,5 @@ fn fake_mouse(what: &str, repeat: usize) -> Result<()> {
     println!("done");
     Ok(())
 }
+
+} // linux_only!
