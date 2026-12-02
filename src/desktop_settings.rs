@@ -420,6 +420,27 @@ pub fn combo_from_gtk_accel(accel: &str) -> Option<String> {
     (!parts.is_empty()).then(|| parts.join("+"))
 }
 
+/// Whether GNOME Shell's overview (the window picker or the application grid:
+/// the shell does not say which) is on screen. `None` when it cannot be asked.
+pub fn gnome_overview_active() -> Option<bool> {
+    let out = std::process::Command::new("gdbus")
+        .args(["call", "--session", "--timeout", "1", "--dest", "org.gnome.Shell", "--object-path", "/org/gnome/Shell"])
+        .args(["--method", "org.freedesktop.DBus.Properties.Get", "org.gnome.Shell", "OverviewActive"])
+        .output()
+        .ok()?;
+    if !out.status.success() {
+        return None;
+    }
+    let text = String::from_utf8_lossy(&out.stdout);
+    if text.contains("true") {
+        Some(true)
+    } else if text.contains("false") {
+        Some(false)
+    } else {
+        None
+    }
+}
+
 fn detect_gnome(s: &mut DesktopSettings, gs: &Gsettings) {
     let gsettings = |schema: &str, key: &str| gs.get(schema, key);
     if let Some(v) = gsettings("org.gnome.desktop.peripherals.touchpad", "natural-scroll") {

@@ -136,6 +136,9 @@ pub struct Engine {
     pending_tap: Option<PendingTap>,
     last_tap: Option<(usize, Instant)>,
     desktop: desktop_settings::Shared,
+    /// GNOME: the last `Apps` action opened the application grid (see
+    /// `run_action`).
+    apps_shown: bool,
     /// Focused window app id (for per-application rules).
     focus: Focus,
     /// Max finger travel seen in the frame before all fingers lifted.
@@ -183,6 +186,7 @@ impl Engine {
             pending_tap: None,
             last_tap: None,
             desktop,
+            apps_shown: false,
             focus,
             last_travel: 0.0,
             last_speed: 0.0,
@@ -800,7 +804,26 @@ impl Engine {
         match action {
             Action::Workspaces | Action::Apps => {
                 let d = self.desktop.read().unwrap();
-                let combo = if matches!(action, Action::Workspaces) { &d.workspaces_combo } else { &d.apps_combo };
+                let mut combo = if matches!(action, Action::Workspaces) { &d.workspaces_combo } else { &d.apps_combo };
+                // GNOME's shortcut for the applications (Super+A), pressed
+                // with them already on screen, only goes back to the window
+                // overview; the overview's own shortcut (Super) closes both.
+                // The shell tells whether the overview is up but not which
+                // page, so the grid counts as open while the overview has
+                // stayed up since this action opened it.
+                if d.desktop == desktop_settings::Desktop::Gnome {
+                    let up = desktop_settings::gnome_overview_active();
+                    if matches!(action, Action::Apps) {
+                        if up == Some(true) && self.apps_shown {
+                            combo = &d.workspaces_combo;
+                            self.apps_shown = false;
+                        } else {
+                            self.apps_shown = up.is_some();
+                        }
+                    } else {
+                        self.apps_shown = false;
+                    }
+                }
                 if let Err(e) = self.shared.lock().unwrap().keyboard.tap_combo(combo) {
                     log::error!("{action:?} action '{combo}': {e}");
                 }
