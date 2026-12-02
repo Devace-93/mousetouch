@@ -8,7 +8,7 @@ use std::path::{Path, PathBuf};
 
 /// Version written by this build. 1 (or missing) = up to 0.1.12, when
 /// `workspace_swipe.axis` had no `auto` and every file got "horizontal".
-pub const CONFIG_VERSION: u32 = 3;
+pub const CONFIG_VERSION: u32 = 4;
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(default)]
@@ -143,7 +143,10 @@ pub struct Pinch {
 
 impl Default for Pinch {
     fn default() -> Self {
-        Self { enabled: true, fingers: 2, sensitivity: 1.5, activation_mm: 3.0 }
+        // Off by default: macOS has no pinch on this mouse, and two fingers
+        // that rest on the shell or start a swipe unevenly set it off
+        // (seen twice in a few minutes of use; one took a workspace swipe).
+        Self { enabled: false, fingers: 2, sensitivity: 1.5, activation_mm: 3.0 }
     }
 }
 
@@ -174,7 +177,8 @@ pub struct Scroll {
     /// How movement is released once the direction is decided.
     pub mode: ScrollMode,
     /// Multiplier on the scroll distance (1.0 = as the kernel driver
-    /// reports it, about one notch per 1.3 mm of finger travel).
+    /// reports it, one notch per ~5.5 mm of finger travel). The default
+    /// gives about one notch per 1.4 mm.
     pub speed: f64,
     /// Extra distance for fast finger movement, on top of `speed`: the gain
     /// ramps smoothly from 1 at a slow drag (150 mm/s) to `1 + acceleration`
@@ -195,7 +199,7 @@ impl Default for Scroll {
             direction_debounce: true,
             debounce_units: 40,
             mode: ScrollMode::Smooth,
-            speed: 1.0,
+            speed: 4.0,
             acceleration: 0.5,
             momentum: true,
             momentum_decay: 0.998,
@@ -369,6 +373,17 @@ pub fn migrate(cfg: &mut Config) {
             cfg.taps.double_tap_ms = 175;
         }
     }
+    if cfg.version < 4 {
+        // Up to 0.1.16 the scroll ran at the kernel driver's own rate, a
+        // quarter of what the same finger travel gives on macOS, and the
+        // pinch was on. Again only values still at their old defaults move.
+        if cfg.scroll.speed == 1.0 {
+            cfg.scroll.speed = 4.0;
+        }
+        if cfg.pinch.enabled && cfg.pinch.fingers == 2 && cfg.pinch.sensitivity == 1.5 && cfg.pinch.activation_mm == 3.0 {
+            cfg.pinch.enabled = false;
+        }
+    }
     cfg.version = CONFIG_VERSION;
 }
 
@@ -431,6 +446,25 @@ mod tests {
         assert_eq!(picked.workspace_swipe.axis, Axis::Horizontal);
         assert_eq!(Axis::Auto.resolve(Axis::Vertical), Axis::Vertical);
         assert_eq!(Axis::Horizontal.resolve(Axis::Vertical), Axis::Horizontal);
+    }
+
+    #[test]
+    fn old_scroll_speed_and_pinch_defaults_migrate() {
+        let d = Config::default();
+        assert_eq!((d.scroll.speed, d.pinch.enabled), (4.0, false));
+        // A version 3 file with the old defaults spelled out.
+        let mut old: Config =
+            toml::from_str("version = 3\n[scroll]\nspeed = 1.0\n[pinch]\nenabled = true\nsensitivity = 1.5\nactivation_mm = 3.0\n").unwrap();
+        migrate(&mut old);
+        assert_eq!((old.version, old.scroll.speed, old.pinch.enabled), (CONFIG_VERSION, 4.0, false));
+        // Values someone changed are kept, and so is a pinch they tuned.
+        let mut tuned: Config = toml::from_str("version = 3\n[scroll]\nspeed = 1.5\n[pinch]\nenabled = true\nsensitivity = 2.0\n").unwrap();
+        migrate(&mut tuned);
+        assert_eq!((tuned.scroll.speed, tuned.pinch.enabled), (1.5, true));
+        // A current file that turns the pinch on is a choice.
+        let mut on: Config = toml::from_str("version = 4\n[scroll]\nspeed = 1.0\n[pinch]\nenabled = true\n").unwrap();
+        migrate(&mut on);
+        assert_eq!((on.scroll.speed, on.pinch.enabled), (1.0, true));
     }
 
     #[test]

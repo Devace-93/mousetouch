@@ -2287,8 +2287,8 @@ DEFAULTS = {
         "axis": "auto",
         # compositor_natural_scroll absent = auto
     },
-    "pinch": {"enabled": True, "fingers": 2, "sensitivity": 1.5, "activation_mm": 3.0},
-    "scroll": {"direction_debounce": True, "debounce_units": 40, "mode": "smooth", "speed": 1.0,
+    "pinch": {"enabled": False, "fingers": 2, "sensitivity": 1.5, "activation_mm": 3.0},
+    "scroll": {"direction_debounce": True, "debounce_units": 40, "mode": "smooth", "speed": 4.0,
                "acceleration": 0.5, "momentum": True, "momentum_decay": 0.998},
     "taps": {"tap_max_ms": 400, "tap_max_mm": 5.0, "tap_max_lift_speed": 80.0, "double_tap_ms": 175},
     "gesture": [
@@ -2380,7 +2380,7 @@ def ACTION_HINT(t):
 # ---------------------------------------------------------------------------
 
 # Format version written here and by the daemon (src/config.rs CONFIG_VERSION).
-CONFIG_VERSION = 3
+CONFIG_VERSION = 4
 
 
 def load_config() -> dict:
@@ -2406,6 +2406,14 @@ def load_config() -> dict:
                                        ("taps", "double_tap_ms", 500, 175)):
             if cfg[section].get(key) == old:
                 cfg[section][key] = new
+    # Version 4 (config::migrate again): the scroll ran at a quarter of the
+    # macOS distance and the pinch was on; old defaults move, choices stay.
+    if data.get("version", 0) < 4:
+        if cfg["scroll"].get("speed") == 1.0:
+            cfg["scroll"]["speed"] = 4.0
+        p = cfg["pinch"]
+        if p.get("enabled") and (p.get("fingers"), p.get("sensitivity"), p.get("activation_mm")) == (2, 1.5, 3.0):
+            p["enabled"] = False
     return cfg
 
 
@@ -3837,7 +3845,7 @@ class Window(Adw.ApplicationWindow):
         grp.add(combo_row(_("Mode"), _("Whole notches is the classic wheel feel; smooth is finer but faster in terminals"),
                           [("notches", _("Whole notches")), ("smooth", _("Smooth steps"))], sc.get("mode", "smooth"),
                           lambda v: self._set("scroll", "mode", v)))
-        grp.add(spin_row(_("Speed"), _("Multiplier on scroll distance"), sc.get("speed", 1.0), 0.2, 4.0, 0.1, 1,
+        grp.add(spin_row(_("Speed"), _("Multiplier on scroll distance"), sc.get("speed", 4.0), 0.2, 12.0, 0.1, 1,
                          lambda v: self._set("scroll", "speed", v)))
         grp.add(spin_row(_("Acceleration"), _("Extra distance for fast flicks on top of Speed; 0 = off"), sc.get("acceleration", 0.5), 0.0, 4.0, 0.1, 1,
                          lambda v: self._set("scroll", "acceleration", v)))
