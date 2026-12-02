@@ -3,8 +3,8 @@
 //! The kernel driver turns finger motion into wheel events, and the daemon
 //! re-emits them through the virtual mouse. Four things happen on the way:
 //!
-//! * **Direction debounce.** The driver starts scrolling after only ~1.3 mm
-//!   of travel, and a fingertip landing on the curved shell rolls about that
+//! * **Direction debounce.** The driver starts scrolling after about half a
+//!   millimetre of travel, and a fingertip landing on the curved shell rolls about that
 //!   far before the hand moves, often the other way. The first wheel events
 //!   of every touch are held and summed; forwarding starts once the net
 //!   movement on an axis is clearly one way, and the opposite part is gone.
@@ -23,7 +23,7 @@
 //!   first in every frame.
 //!
 //! * **Acceleration.** The finger speed is measured from the wheel stream
-//!   (the driver reports about 92 hi-res units per mm). A slow drag is
+//!   (the driver reports about 22 hi-res units per mm). A slow drag is
 //!   forwarded as is; faster movement gets a gain that ramps smoothly up to
 //!   `1 + acceleration` at a hard flick, the way macOS scrolls further the
 //!   faster the finger goes.
@@ -46,9 +46,13 @@ use std::time::{Duration, Instant};
 /// One wheel notch in high-resolution units (Linux convention).
 pub const HI_RES_NOTCH: i32 = 120;
 
-/// Hi-res units the kernel driver reports per millimetre of finger travel
-/// (one notch per ~1.3 mm).
-const UNITS_PER_MM: f64 = HI_RES_NOTCH as f64 / 1.3;
+/// Hi-res units the kernel driver reports per millimetre of finger travel.
+/// hid-magicmouse emits one hi-res step (12 units) per
+/// `(64 - scroll_speed) * 7 / 10` = 22 touch units at its default
+/// `scroll_speed` of 32, and the surface has ~40 touch units per millimetre
+/// along the mouse: one notch per ~5.5 mm. Measured on 60 scrolls: 16-19
+/// units per mm released (the rest is the debounce and the start-up travel).
+const UNITS_PER_MM: f64 = 12.0 * 40.0 / 22.0;
 /// Finger speed (mm/s) where the acceleration gain starts to rise, and
 /// where it reaches `1 + acceleration`.
 const ACCEL_FROM_MM_S: f64 = 150.0;
@@ -58,8 +62,8 @@ const SPEED_WINDOW: Duration = Duration::from_millis(100);
 /// A finger that produced no wheel event for this long before lifting had
 /// stopped: no momentum.
 const LIFT_GAP: Duration = Duration::from_millis(60);
-/// Lift speed (hi-res units per ms, after gain) needed to start coasting;
-/// about 80 mm/s of finger travel.
+/// Finger speed at lift (driver hi-res units per ms, before `speed` and the
+/// gain) needed to start coasting: 80 mm/s of finger travel.
 const COAST_START: f64 = 80.0 * UNITS_PER_MM / 1000.0;
 /// Coasting ends below this speed (about 10 mm/s).
 const COAST_STOP: f64 = 10.0 * UNITS_PER_MM / 1000.0;
@@ -248,8 +252,8 @@ impl ScrollGate {
                 continue;
             }
             g.trim(now);
-            let (_, v) = g.speed(now);
-            if v.abs() < COAST_START {
+            let (finger, v) = g.speed(now);
+            if finger.abs() < COAST_START {
                 continue;
             }
             let v0 = v.clamp(-COAST_MAX, COAST_MAX);
@@ -345,12 +349,18 @@ mod tests {
 
     /// The classic configuration most tests were written against: whole
     /// notches, one-notch debounce, no acceleration, no momentum.
-    fn classic() -> Scroll {
-        Scroll { debounce_units: 120, mode: ScrollMode::Notches, acceleration: 0.0, momentum: false, ..Scroll::default() }
+    /// The defaults at the kernel driver's own rate, so the numbers below
+    /// are the driver's units.
+    fn base() -> Scroll {
+        Scroll { speed: 1.0, ..Scroll::default() }
     }
 
-    /// Test time. The driver reports every ~11 ms; 92 hi-res units are one
-    /// millimetre, so 12 units per report is a 12 mm/s crawl and 1000 units
+    fn classic() -> Scroll {
+        Scroll { debounce_units: 120, mode: ScrollMode::Notches, acceleration: 0.0, momentum: false, ..base() }
+    }
+
+    /// Test time. The driver reports every ~11 ms; ~22 hi-res units are one
+    /// millimetre, so 12 units per report is a 50 mm/s drag and 240 units
     /// per report a 1 m/s flick.
     struct Clock(Instant);
     impl Clock {
@@ -427,16 +437,14 @@ mod tests {
     }
 
     #[test]
-    fn default_config_starts_after_a_third_of_a_millimetre() {
+    fn default_config_starts_with_the_first_step_one_way() {
         let cfg = Scroll::default();
         assert_eq!(cfg.mode, ScrollMode::Smooth);
         let mut gate = ScrollGate::new();
         let mut out = Vec::new();
         let mut clk = Clock::new();
-        for _ in 0..3 {
-            gate.feed(wheel_hi(12), clk.step(11), &cfg, &mut out);
-        }
-        assert!(out.is_empty(), "36 units is under the 40-unit threshold");
+        // One driver step (12 units, ~0.55 mm) times the default speed is
+        // past the 40-unit threshold: scrolling starts with the first step.
         gate.feed(wheel_hi(12), clk.step(11), &cfg, &mut out);
         assert_eq!(values(&out), vec![(HI, 48)], "a slow drag is not accelerated");
     }
@@ -504,8 +512,8 @@ mod tests {
 
     #[test]
     fn acceleration_gain_ramps_with_finger_speed() {
-        // 100 units per 11 ms is ~100 mm/s: below the ramp.
-        assert_eq!(accel_gain(100.0 / 11.0, 1.0), 1.0);
+        // 24 units per 11 ms is ~100 mm/s: below the ramp.
+        assert_eq!(accel_gain(24.0 / 11.0, 1.0), 1.0);
         // 1 m/s and faster: full gain.
         assert!((accel_gain(UNITS_PER_MM, 1.0) - 2.0).abs() < 1e-9);
         assert!((accel_gain(3.0 * UNITS_PER_MM, 0.5) - 1.5).abs() < 1e-9);
@@ -517,11 +525,11 @@ mod tests {
 
     #[test]
     fn fast_flick_scrolls_further_than_the_raw_steps() {
-        let cfg = Scroll { direction_debounce: false, acceleration: 1.0, momentum: false, ..Scroll::default() };
+        let cfg = Scroll { direction_debounce: false, acceleration: 1.0, momentum: false, ..base() };
         let mut gate = ScrollGate::new();
         let mut out = Vec::new();
         let mut clk = Clock::new();
-        // 1200 units every 11 ms is ~1.2 m/s.
+        // 1200 units every 11 ms: far past 1 m/s.
         for _ in 0..10 {
             gate.feed(wheel_hi(1200), clk.step(11), &cfg, &mut out);
         }
@@ -535,12 +543,12 @@ mod tests {
 
     #[test]
     fn momentum_coasts_after_a_moving_lift_and_stops_on_touch() {
-        let cfg = Scroll { direction_debounce: false, acceleration: 0.0, ..Scroll::default() };
+        let cfg = Scroll { direction_debounce: false, acceleration: 0.0, ..base() };
         let mut gate = ScrollGate::new();
         let mut out = Vec::new();
         let mut clk = Clock::new();
-        // 150 units per 11 ms: ~150 mm/s, a brisk scroll (13.6 units/ms,
-        // under the coast cap).
+        // 150 units per 11 ms: a hard flick (13.6 units/ms, under the coast
+        // cap).
         for _ in 0..10 {
             gate.feed(wheel_hi(150), clk.step(11), &cfg, &mut out);
         }
@@ -564,7 +572,7 @@ mod tests {
         // v0 ≈ 1500 / 104 ms ≈ 14.4 units/ms; distance ≈ v0 / 0.002 ≈ 7200
         // units (60 notches), minus the tail under the stop speed.
         assert!(coasted > 5500 && coasted < 7500, "coasted {coasted} units");
-        assert!(secs > 0.9 && secs < 2.0, "took {secs:.2} s");
+        assert!(secs > 0.9 && secs < 2.3, "took {secs:.2} s");
         assert!(gate.next_deadline().is_none());
 
         // Coast again, then a new touch cuts it short.
@@ -585,7 +593,7 @@ mod tests {
 
     #[test]
     fn no_momentum_for_a_finger_that_stopped_or_crawled() {
-        let cfg = Scroll { direction_debounce: false, acceleration: 0.0, ..Scroll::default() };
+        let cfg = Scroll { direction_debounce: false, acceleration: 0.0, ..base() };
         let mut gate = ScrollGate::new();
         let mut out = Vec::new();
         let mut clk = Clock::new();
@@ -597,9 +605,9 @@ mod tests {
         assert!(gate.next_deadline().is_none(), "a finger that stopped does not coast");
 
         let mut gate = ScrollGate::new();
-        // 20 units per 11 ms is ~20 mm/s: a crawl.
+        // 12 units per 11 ms is ~50 mm/s: a slow drag.
         for _ in 0..10 {
-            gate.feed(wheel_hi(20), clk.step(11), &cfg, &mut out);
+            gate.feed(wheel_hi(12), clk.step(11), &cfg, &mut out);
         }
         gate.lift(clk.step(5), &cfg);
         assert!(gate.next_deadline().is_none(), "a crawl does not coast");
@@ -615,11 +623,11 @@ mod tests {
 
     #[test]
     fn momentum_in_notches_mode_emits_whole_notches() {
-        let cfg = Scroll { direction_debounce: false, acceleration: 0.0, mode: ScrollMode::Notches, ..Scroll::default() };
+        let cfg = Scroll { direction_debounce: false, acceleration: 0.0, mode: ScrollMode::Notches, ..base() };
         let mut gate = ScrollGate::new();
         let mut out = Vec::new();
         let mut clk = Clock::new();
-        // 200 units per 11 ms: ~200 mm/s.
+        // 200 units per 11 ms: a hard flick.
         for _ in 0..10 {
             gate.feed(wheel_hi(200), clk.step(11), &cfg, &mut out);
         }
@@ -635,11 +643,11 @@ mod tests {
 
     #[test]
     fn coast_speed_is_capped() {
-        let cfg = Scroll { direction_debounce: false, acceleration: 0.0, ..Scroll::default() };
+        let cfg = Scroll { direction_debounce: false, acceleration: 0.0, ..base() };
         let mut gate = ScrollGate::new();
         let mut out = Vec::new();
         let mut clk = Clock::new();
-        // 6000 units per 11 ms: an absurd 6 m/s.
+        // 6000 units per 11 ms: absurd.
         for _ in 0..10 {
             gate.feed(wheel_hi(6000), clk.step(11), &cfg, &mut out);
         }
@@ -659,5 +667,34 @@ mod tests {
         assert!((coast_distance(1.0, 0.998, 1e6) - 1.0 / -0.998f64.ln()).abs() < 1e-6);
         assert_eq!(coast_distance(1.0, 0.998, 0.0), 0.0);
         assert!(coast_distance(-2.0, 0.998, 100.0) < 0.0);
+    }
+
+    #[test]
+    fn coast_starts_on_finger_speed_and_runs_at_the_scrolled_speed() {
+        let cfg = Scroll { direction_debounce: false, acceleration: 0.0, ..Scroll::default() };
+        assert_eq!(cfg.speed, 4.0);
+        let mut out = Vec::new();
+        let mut clk = Clock::new();
+        // 12 units per 11 ms (~50 mm/s) is 4.4 units/ms once scaled: still
+        // a slow drag of the finger, no coast.
+        let mut gate = ScrollGate::new();
+        for _ in 0..10 {
+            gate.feed(wheel_hi(12), clk.step(11), &cfg, &mut out);
+        }
+        gate.lift(clk.step(5), &cfg);
+        assert!(gate.next_deadline().is_none(), "50 mm/s does not coast at any speed setting");
+        // 36 units per 11 ms (~150 mm/s) coasts, from the scaled speed.
+        let mut gate = ScrollGate::new();
+        for _ in 0..10 {
+            gate.feed(wheel_hi(36), clk.step(11), &cfg, &mut out);
+        }
+        out.clear();
+        gate.lift(clk.step(5), &cfg);
+        while let Some(due) = gate.next_deadline() {
+            gate.tick(due, &cfg, &mut out);
+        }
+        // v0 = 360 * 4 / 104 ms = 13.8 units/ms; about 500 times that.
+        let coasted = total(&out, HI);
+        assert!(coasted > 5500 && coasted < 7200, "coasted {coasted} units");
     }
 }

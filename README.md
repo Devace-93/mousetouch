@@ -235,10 +235,10 @@ action = { type = "workspaces" }   # the desktop's own shortcut; or
                         # (a file without the key gets the two defaults)
 
 [pinch]
-enabled = true
+enabled = false         # off by default; turn on for two-finger pinch zoom
 sensitivity = 1.5       # zoom aggressiveness
 
-# One-finger scrolling. The kernel driver begins scrolling after ~1.3 mm of
+# One-finger scrolling. The kernel driver begins scrolling after ~0.5 mm of
 # travel, and a fingertip landing on the curved shell rolls about that far
 # before the hand moves, so a scroll often started with a jump the wrong way:
 # the daemon holds the first wheel events of each touch until the net movement
@@ -254,7 +254,7 @@ sensitivity = 1.5       # zoom aggressiveness
 direction_debounce = true
 debounce_units = 40     # raise if a scroll still starts backwards, lower if it starts late
 mode = "smooth"         # "smooth": every 1/10 step; "notches": whole wheel clicks, classic feel
-speed = 1.0             # multiplier on scroll distance
+speed = 4.0             # multiplier on scroll distance (1.0 = the kernel driver's own rate)
 acceleration = 0.5      # extra gain at a hard flick (1 m/s): 0 = none, 0.5 = 1.5x, 1 = 2x
 momentum = true         # keep scrolling after the finger lifts while moving; touching stops it
 momentum_decay = 0.998  # speed kept per millisecond (Apple's rate; 0.99 stops in half a second)

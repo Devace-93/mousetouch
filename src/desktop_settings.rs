@@ -30,7 +30,7 @@ pub enum Desktop {
 }
 
 /// Resolved values; `mousetouch desktop` prints them as JSON.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+#[derive(Debug, Clone, PartialEq, Serialize)]
 pub struct DesktopSettings {
     pub desktop: Desktop,
     /// Contacts the compositor's workspace swipe wants (fixed per desktop).
@@ -52,13 +52,25 @@ pub struct DesktopSettings {
     /// against the size of the touchpad, and Gala undoes a switch that ends
     /// under 20 % of that: on our large virtual pad a normal swipe on the
     /// mouse never got there, so the workspace changed and came back.
-    pub swipe_gain: u8,
+    pub swipe_gain: f64,
 }
 
 /// `swipe_gain` when Touchégg drives the gesture: with the default
 /// sensitivity (0.4) a 25 mm swipe on the mouse becomes 40 mm on the pad,
 /// the shortest travel Gala kept in testing (elementary OS 7.1, Touchégg 2.0.14).
-const TOUCHEGG_SWIPE_GAIN: u8 = 4;
+const TOUCHEGG_SWIPE_GAIN: f64 = 4.0;
+
+/// `swipe_gain` on GNOME. Mutter switches workspace once the swipe passes
+/// half of its 400-unit base distance (or is fast enough), and libinput
+/// hands it about 10.7 units per millimetre on the pad: with the default
+/// sensitivity alone (0.4) that was ~22 real mm of finger travel, and
+/// medium swipes came back. 2.5 makes the default 1 mm of pad per driver
+/// millimetre (~10 real mm after the swipe starts), which is what felt
+/// right on GNOME 51 next to the MouseTouch Bridge card (the card sends
+/// about twice that).
+// TODO: tune the other desktops (COSMIC, KDE, Pantheon on Wayland) the same
+// way, with the mouse in hand; they still use the sensitivity as it is.
+const GNOME_SWIPE_GAIN: f64 = 2.5;
 
 pub type Shared = Arc<RwLock<DesktopSettings>>;
 
@@ -80,7 +92,7 @@ impl DesktopSettings {
             workspaces_combo: workspaces_combo.into(),
             apps_combo: apps_combo.into(),
             workspace_axis,
-            swipe_gain: 1,
+            swipe_gain: if desktop == Desktop::Gnome { GNOME_SWIPE_GAIN } else { 1.0 },
         }
     }
 }
@@ -726,7 +738,8 @@ mod tests {
         assert_eq!(classify("ubuntu:gnome"), Desktop::Gnome);
         let s = DesktopSettings::fallback(Desktop::Pantheon);
         assert_eq!((s.synthetic_fingers, s.workspaces_combo.as_str(), s.apps_combo.as_str()), (4, "super+down", "super+space"));
-        assert_eq!((s.workspace_axis, s.swipe_gain), (Axis::Horizontal, 1));
+        assert_eq!((s.workspace_axis, s.swipe_gain), (Axis::Horizontal, 1.0));
+        assert_eq!(DesktopSettings::fallback(Desktop::Gnome).swipe_gain, GNOME_SWIPE_GAIN);
         assert!(parse_combo(&s.workspaces_combo).is_ok() && parse_combo(&s.apps_combo).is_ok());
         // Gala's defaults as gsettings prints them.
         assert_eq!(combo_from_gtk_accel(&first_quoted("['<Super>Down', '<Super>s']").unwrap()).as_deref(), Some("super+down"));
