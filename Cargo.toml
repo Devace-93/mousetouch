@@ -34,6 +34,13 @@ cosmic-protocols = { version = "0.2", features = ["client"] }
 windows = { version = "0.61", features = [
     "Win32_Foundation",
     "Win32_Devices_Communication",
+    "Win32_Globalization",
+    "Win32_Graphics_Direct2D",
+    "Win32_Graphics_Direct2D_Common",
+    "Win32_Graphics_DirectWrite",
+    "Win32_Graphics_Dwm",
+    "Win32_Graphics_Dxgi_Common",
+    "Win32_System_LibraryLoader",
     "Win32_Graphics_Gdi",
     "Win32_Storage_FileSystem",
     "Win32_System_Com",
@@ -44,8 +51,17 @@ windows = { version = "0.61", features = [
     "Win32_UI_Accessibility",
     "Win32_UI_HiDpi",
     "Win32_UI_Input_KeyboardAndMouse",
+    "Win32_UI_Shell",
     "Win32_UI_WindowsAndMessaging",
 ] }
+windows-numerics = "0.2"
+# Named by the `implement` macro (a11y.rs).
+windows-core = "0.61"
+
+# The icon in the .exe. Build scripts run on the machine that builds, so this
+# is only fetched when building on Windows.
+[target.'cfg(windows)'.build-dependencies]
+embed-resource = "3"
 
 [profile.release]
 opt-level = 2

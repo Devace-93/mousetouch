@@ -23,14 +23,15 @@ use windows::Win32::UI::Input::KeyboardAndMouse::{
 };
 use windows::Win32::UI::WindowsAndMessaging::{FindWindowExW, GetCursorPos, SetCursorPos};
 
-pub fn open_at_pointer() -> Result<()> {
+/// Returns how it was opened, for the log.
+pub fn open_at_pointer() -> Result<String> {
     match press_start_button() {
-        Ok(()) => Ok(()),
+        Ok(how) => Ok(how.to_string()),
         Err(e) => {
             // No taskbar on that monitor (Windows can be set to show it only on the
             // main one), or the shell changed: the key still opens the menu somewhere.
-            log::debug!("start button not reachable ({e:#}); pressing the Windows key");
-            press_windows_key()
+            press_windows_key()?;
+            Ok(format!("Windows key, on the main monitor: {e:#}"))
         }
     }
 }
@@ -57,7 +58,7 @@ fn taskbar_at_pointer() -> Result<HWND> {
     anyhow::bail!("no taskbar on the pointer's monitor")
 }
 
-fn press_start_button() -> Result<()> {
+fn press_start_button() -> Result<&'static str> {
     let taskbar = taskbar_at_pointer()?;
     unsafe {
         // Fine to call again on a thread that already did.
@@ -85,15 +86,18 @@ fn press_start_button() -> Result<()> {
         let force_click = std::env::var_os("MOUSETOUCH_START_CLICK").is_some(); // testing
         if force_click {
             click(button.CurrentBoundingRectangle().context("button position")?)?;
+            Ok("click")
         } else if let Ok(p) = button.GetCurrentPatternAs::<IUIAutomationInvokePattern>(UIA_InvokePatternId) {
             p.Invoke().context("invoke")?;
+            Ok("button on the pointer's monitor")
         } else if let Ok(p) = button.GetCurrentPatternAs::<IUIAutomationTogglePattern>(UIA_TogglePatternId) {
             p.Toggle().context("toggle")?;
+            Ok("button on the pointer's monitor")
         } else {
             click(button.CurrentBoundingRectangle().context("button position")?)?;
+            Ok("click on the pointer's monitor")
         }
     }
-    Ok(())
 }
 
 /// Click the middle of `rect` and put the pointer back where it was. The jump
