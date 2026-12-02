@@ -12,8 +12,13 @@
 //! pressing a key. If this program stops, the card goes back to the key by
 //! itself within a few seconds.
 
+mod a11y;
 mod autostart;
+mod ipc;
+mod logfile;
 mod serial;
+mod settings;
+mod shortcut;
 mod start;
 
 use anyhow::Result;
@@ -24,9 +29,12 @@ mousetouch [OPTIONS] [COMMAND]
 
 Commands:
   run            Listen to the MouseTouch Bridge card (default)
+  settings       Open the settings window (`settings demo`: made-up data, no card)
   status         Print the card's status line
   autostart on|off
                  Start (or stop starting) `run` when you sign in to Windows
+  shortcut on|off
+                 Add (or remove) MouseTouch in the Start menu; it opens the settings
   start-menu     Open the Start menu on the monitor the pointer is on (testing)
 
 Options:
@@ -36,6 +44,8 @@ Options:
 
 /// Gestures this program takes over from the card (bits of `host <mask>`).
 const HOST_TAP3: u32 = 0x01;
+/// Someone is watching (the settings app): the card also reports fingers and wheel.
+const HOST_MON: u32 = 0x02;
 /// The card forgets the takeover after 5 s without hearing it again.
 const HEARTBEAT: Duration = Duration::from_secs(2);
 
@@ -61,9 +71,22 @@ pub fn main() -> Result<()> {
             other => cmd = other.to_string(),
         }
     }
-    env_logger::Builder::from_env(env_logger::Env::default().default_filter_or(if verbose { "debug" } else { "info" }))
-        .format_timestamp_millis()
-        .init();
+    let mut logger = env_logger::Builder::from_env(env_logger::Env::default().default_filter_or(if verbose { "debug" } else { "info" }));
+    logger.format_timestamp_millis();
+    if cmd == "run" {
+        // Started at sign-in there is no terminal to print to, and "it did not
+        // work after a restart" has to be answerable afterwards.
+        match logfile::open() {
+            Ok(file) => {
+                logger.target(env_logger::Target::Pipe(Box::new(logfile::Tee(file))));
+            }
+            Err(e) => eprintln!("no log file: {e:#}"),
+        }
+    }
+    logger.init();
+    if cmd == "run" {
+        log::info!("mousetouch {} started", env!("CARGO_PKG_VERSION"));
+    }
 
     match cmd.as_str() {
         "run" => run(),
@@ -81,7 +104,20 @@ pub fn main() -> Result<()> {
             }
             anyhow::bail!("the card did not answer")
         }
-        "start-menu" => start::open_at_pointer(),
+        "settings" => settings::run(rest.first().map_or(false, |a| a == "demo")),
+        "start-menu" => start::open_at_pointer().map(|how| log::debug!("Start menu ({how})")),
+        "shortcut" => match rest.first().map(String::as_str) {
+            Some("on") => {
+                println!("added to the Start menu: {}", shortcut::create()?.display());
+                Ok(())
+            }
+            Some("off") => {
+                shortcut::remove()?;
+                println!("removed from the Start menu");
+                Ok(())
+            }
+            _ => anyhow::bail!("shortcut on|off"),
+        },
         "autostart" => match rest.first().map(String::as_str) {
             Some("on") => {
                 let command = autostart::enable()?;
@@ -101,14 +137,21 @@ pub fn main() -> Result<()> {
 
 /// Serve the card for as long as it is plugged in, and wait for it when it is not.
 fn run() -> Result<()> {
+    let hub = ipc::Hub::start();
     let mut announced = false;
     loop {
         match serial::open_bridge() {
             Ok(port) => {
                 log::info!("card on {}", port.name());
                 announced = false;
-                if let Err(e) = serve(port) {
+                if let Some(hub) = &hub {
+                    hub.set_card(Some(port.name()));
+                }
+                if let Err(e) = serve(port, hub.as_deref()) {
                     log::warn!("card gone: {e:#}");
+                }
+                if let Some(hub) = &hub {
+                    hub.set_card(None);
                 }
             }
             Err(e) => {
@@ -118,22 +161,50 @@ fn run() -> Result<()> {
                 }
             }
         }
+        if let Some(hub) = &hub {
+            hub.take_commands(); // nobody to give them to
+            hub.ping();
+        }
         std::thread::sleep(Duration::from_secs(2));
     }
 }
 
-fn serve(mut port: serial::Port) -> Result<()> {
+fn serve(mut port: serial::Port, hub: Option<&ipc::Hub>) -> Result<()> {
     let mut last_beat: Option<Instant> = None;
+    let mut last_mask = 0;
+    // A card that was last used on Linux describes its touchpad for Linux
+    // (firmware 0.17+, `os`): ask, and put it back to Windows if so.
+    port.write_line("status")?;
     loop {
-        if last_beat.map_or(true, |t| t.elapsed() >= HEARTBEAT) {
-            port.write_line(&format!("host {HOST_TAP3}"))?;
+        let watched = hub.map_or(false, |h| h.has_watchers());
+        let mask = HOST_TAP3 | if watched { HOST_MON } else { 0 };
+        if mask != last_mask || last_beat.map_or(true, |t| t.elapsed() >= HEARTBEAT) {
+            port.write_line(&format!("host {mask}"))?;
+            if let Some(hub) = hub {
+                hub.ping();
+            }
             last_beat = Some(Instant::now());
+            last_mask = mask;
+        }
+        if let Some(hub) = hub {
+            for command in hub.take_commands() {
+                log::debug!("> {command}");
+                port.write_line(&command)?;
+            }
         }
         let Some(line) = port.read_line()? else { continue };
         log::debug!("< {line}");
+        if let Some(hub) = hub {
+            hub.card_line(&line);
+        }
+        if line.starts_with("STATUS ") && line.split(' ').any(|field| field == "os=linux") {
+            log::info!("the card was set up for Linux: switching it to Windows (it restarts)");
+            port.write_line("os windows")?;
+        }
         if line == "EV tap3" {
-            if let Err(e) = start::open_at_pointer() {
-                log::warn!("start menu: {e:#}");
+            match start::open_at_pointer() {
+                Ok(how) => log::info!("3-finger tap: Start menu ({how})"),
+                Err(e) => log::warn!("3-finger tap: Start menu failed: {e:#}"),
             }
         }
     }

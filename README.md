@@ -420,8 +420,32 @@ through it (`MOUSETOUCH_FAKE_NAME` renames it so only a test config matches).
 also emulates scrolling, custom device names and IDs; `tools/VM-TESTING.md`
 is the checklist for trying a release on other distros in VMs.
 
+## Windows
+
+There is no Windows driver. On Windows the mouse goes through a
+[MouseTouch Bridge](https://github.com/Devace-93/mousetouch-bridge) card: it
+pairs the mouse, recognizes the gestures and shows up as an ordinary USB mouse,
+keyboard and touchpad. The same `mousetouch` program, built for Windows, is the
+optional companion to that card:
+
+- `mousetouch run` (the default) listens to the card. It makes the three-finger
+  tap open the Start menu on the monitor the pointer is on (the Windows key
+  always opens it on the main one). Log: `%LOCALAPPDATA%\MouseTouch\mousetouch.log`.
+- `mousetouch settings` opens the settings window: live view of the fingers,
+  pairing, and the card's swipe and scroll settings, in the same languages as
+  the Linux app. `mousetouch settings demo` shows it with made-up data.
+- `mousetouch autostart on|off` starts `run` at sign-in; `mousetouch shortcut
+  on|off` adds MouseTouch to the Start menu.
+
+Build with `cargo build --release` on Windows (MSVC toolchain); the result is a
+single `mousetouch.exe` with nothing to install next to it. Windows 10 and 11.
+
 ## To do
 
+- Windows settings window: bring the live view up to the one in the Linux app.
+  Known differences: it shows fewer fingers at once, and the fingers carry no
+  number. The rest of the differences still have to be listed by comparing the
+  two side by side.
 - Scroll with two fingers moving vertically, as macOS does with this mouse, in
   the daemon itself (a mouse paired straight to Linux, no bridge card). Two
   fingers are used today for the workspace swipe and the pinch.
