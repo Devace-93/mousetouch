@@ -998,6 +998,7 @@ mod tests {
     #[test]
     fn two_finger_spread_is_a_pinch() {
         let mut e = engine();
+        e.cfg.write().unwrap().pinch.enabled = true; // off by default
         for ev in [
             abs(AbsoluteAxisCode::ABS_MT_SLOT, 0),
             abs(AbsoluteAxisCode::ABS_MT_TRACKING_ID, 1),
