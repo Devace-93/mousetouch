@@ -11,3 +11,6 @@ SUBSYSTEM=="input", KERNEL=="event*", ATTRS{id/vendor}=="004c|05ac", ATTRS{id/pr
 SUBSYSTEM=="hidraw", KERNELS=="000[35]:0[05][4A]C:0269.*", TAG+="uaccess"
 SUBSYSTEM=="hidraw", KERNELS=="000[35]:0[05][4A]C:030D.*", TAG+="uaccess"
 SUBSYSTEM=="hidraw", KERNELS=="000[35]:0[05][4A]C:0323.*", TAG+="uaccess"
+# MouseTouch Bridge card (Raspberry Pi Pico 2 W): its serial port, for the
+# daemon to attend to it, and ModemManager kept from probing it.
+SUBSYSTEM=="tty", ATTRS{idVendor}=="2e8a", ATTRS{idProduct}=="000e", ENV{ID_MM_DEVICE_IGNORE}="1", TAG+="uaccess"
