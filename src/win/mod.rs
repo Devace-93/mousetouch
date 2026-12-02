@@ -165,7 +165,10 @@ fn run() -> Result<()> {
             hub.take_commands(); // nobody to give them to
             hub.ping();
         }
-        std::thread::sleep(Duration::from_secs(2));
+        // Often: looking costs a registry read and a failed open, and a card that
+        // was just plugged in (or is replugging itself after a change of mode)
+        // should not wait for us.
+        std::thread::sleep(Duration::from_millis(300));
     }
 }
 
@@ -198,7 +201,7 @@ fn serve(mut port: serial::Port, hub: Option<&ipc::Hub>) -> Result<()> {
             hub.card_line(&line);
         }
         if line.starts_with("STATUS ") && line.split(' ').any(|field| field == "os=linux") {
-            log::info!("the card was set up for Linux: switching it to Windows (it restarts)");
+            log::info!("the card was set up for Linux: switching it to Windows (it re-plugs its USB side)");
             port.write_line("os windows")?;
         }
         if line == "EV tap3" {
