@@ -34,6 +34,8 @@ const HOST_TAP3: u32 = 0x01;
 /// The card forgets the mask a few seconds after the last `host` line.
 const HEARTBEAT: Duration = Duration::from_secs(2);
 const RETRY: Duration = Duration::from_secs(1);
+/// Failed attempts in a row before a card that cannot be opened is worth a warning.
+const OPEN_PATIENCE: u32 = 4;
 
 /// The `/dev/ttyACMx` of a plugged-in card.
 pub fn find_port() -> Option<PathBuf> {
@@ -136,22 +138,25 @@ fn status_os(line: &str) -> Option<&str> {
 /// Look for a card for as long as the daemon runs and attend to it.
 pub fn spawn(shared: Arc<Mutex<Shared>>, desktop: desktop_settings::Shared) {
     std::thread::spawn(move || {
-        // A card that cannot be opened is reported once, not every second.
-        let mut complained: Option<String> = None;
+        // A card that cannot be opened is reported once, and not at the first
+        // failures: right after it is plugged in the port exists before udev
+        // has let the user open it.
+        let mut failures = 0u32;
         loop {
             if let Some(path) = find_port() {
                 match serve(&path, &shared, &desktop) {
-                    Ok(()) => complained = None,
+                    Ok(()) => failures = 0,
                     Err(e) => {
-                        let text = format!("{e:#}");
-                        if complained.as_deref() != Some(&text) {
-                            log::warn!("bridge card on {}: {text}", path.display());
-                            complained = Some(text);
+                        failures += 1;
+                        if failures == OPEN_PATIENCE {
+                            log::warn!("bridge card on {}: {e:#}", path.display());
+                        } else {
+                            log::debug!("bridge card on {}: {e:#}", path.display());
                         }
                     }
                 }
             } else {
-                complained = None;
+                failures = 0;
             }
             std::thread::sleep(RETRY);
         }
