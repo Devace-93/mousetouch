@@ -70,6 +70,9 @@ pub struct Shared {
     /// Position of `Action::Toggle` / `Action::Cycle` rules, keyed by rule
     /// and focused app. Lives here so it survives a Bluetooth reconnect.
     pub toggles: HashMap<String, usize>,
+    /// GNOME: the last `Apps` action opened the application grid (see
+    /// `desktop_action`).
+    pub apps_shown: bool,
 }
 
 #[derive(Debug)]
@@ -136,9 +139,6 @@ pub struct Engine {
     pending_tap: Option<PendingTap>,
     last_tap: Option<(usize, Instant)>,
     desktop: desktop_settings::Shared,
-    /// GNOME: the last `Apps` action opened the application grid (see
-    /// `run_action`).
-    apps_shown: bool,
     /// Focused window app id (for per-application rules).
     focus: Focus,
     /// Max finger travel seen in the frame before all fingers lifted.
@@ -186,7 +186,6 @@ impl Engine {
             pending_tap: None,
             last_tap: None,
             desktop,
-            apps_shown: false,
             focus,
             last_travel: 0.0,
             last_speed: 0.0,
@@ -802,32 +801,7 @@ impl Engine {
 
     fn run_action(&mut self, action: &Action, toggle_key: &str) -> Result<()> {
         match action {
-            Action::Workspaces | Action::Apps => {
-                let d = self.desktop.read().unwrap();
-                let mut combo = if matches!(action, Action::Workspaces) { &d.workspaces_combo } else { &d.apps_combo };
-                // GNOME's shortcut for the applications (Super+A), pressed
-                // with them already on screen, only goes back to the window
-                // overview; the overview's own shortcut (Super) closes both.
-                // The shell tells whether the overview is up but not which
-                // page, so the grid counts as open while the overview has
-                // stayed up since this action opened it.
-                if d.desktop == desktop_settings::Desktop::Gnome {
-                    let up = desktop_settings::gnome_overview_active();
-                    if matches!(action, Action::Apps) {
-                        if up == Some(true) && self.apps_shown {
-                            combo = &d.workspaces_combo;
-                            self.apps_shown = false;
-                        } else {
-                            self.apps_shown = up.is_some();
-                        }
-                    } else {
-                        self.apps_shown = false;
-                    }
-                }
-                if let Err(e) = self.shared.lock().unwrap().keyboard.tap_combo(combo) {
-                    log::error!("{action:?} action '{combo}': {e}");
-                }
-            }
+            Action::Workspaces | Action::Apps => desktop_action(&self.shared, &self.desktop, matches!(action, Action::Apps)),
             Action::Key { combo } => {
                 if let Err(e) = self.shared.lock().unwrap().keyboard.tap_combo(combo) {
                     log::error!("key action '{combo}': {e}");
@@ -867,6 +841,36 @@ impl Engine {
             }
         }
         Ok(())
+    }
+}
+
+/// Show the workspaces, or the applications (`apps`), with the shortcut the
+/// desktop has for it. Also what a MouseTouch Bridge card's three-finger tap
+/// runs (`bridge.rs`), so it lives outside the engine of one mouse.
+pub fn desktop_action(shared: &Mutex<Shared>, desktop: &desktop_settings::Shared, apps: bool) {
+    let d = desktop.read().unwrap();
+    let mut combo = if apps { &d.apps_combo } else { &d.workspaces_combo };
+    let mut sh = shared.lock().unwrap();
+    // GNOME's shortcut for the applications (Super+A), pressed with them
+    // already on screen, only goes back to the window overview; the
+    // overview's own shortcut (Super) closes both. The shell tells whether
+    // the overview is up but not which page, so the grid counts as open
+    // while the overview has stayed up since this action opened it.
+    if d.desktop == desktop_settings::Desktop::Gnome {
+        let up = desktop_settings::gnome_overview_active();
+        if apps {
+            if up == Some(true) && sh.apps_shown {
+                combo = &d.workspaces_combo;
+                sh.apps_shown = false;
+            } else {
+                sh.apps_shown = up.is_some();
+            }
+        } else {
+            sh.apps_shown = false;
+        }
+    }
+    if let Err(e) = sh.keyboard.tap_combo(combo) {
+        log::error!("{} action '{combo}': {e}", if apps { "apps" } else { "workspaces" });
     }
 }
 
@@ -957,6 +961,7 @@ mod tests {
             touchpad: VirtualTouchpad::new().unwrap(),
             keyboard: VirtualKeyboard::new().unwrap(),
             toggles: HashMap::new(),
+            apps_shown: false,
         }));
         let mouse = VirtualMouse::new("Test Magic Mouse", InputId::new(BusType::BUS_BLUETOOTH, 0x4c, 0x269, 1)).unwrap();
         let ax = AxisInfo { min: -1100, max: 1258, res: 26.0 };

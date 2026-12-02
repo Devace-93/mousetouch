@@ -31,6 +31,7 @@ macro_rules! linux_only {
 linux_only! {
 
 mod bluetooth;
+mod bridge;
 mod config;
 mod desktop;
 mod desktop_settings;
@@ -188,6 +189,7 @@ fn run(config_path: &Path) -> Result<()> {
         touchpad: VirtualTouchpad::new()?,
         keyboard: VirtualKeyboard::new()?,
         toggles: HashMap::new(),
+        apps_shown: false,
     }));
     let monitor = monitor::Monitor::start();
     let desktop = {
@@ -195,6 +197,9 @@ fn run(config_path: &Path) -> Result<()> {
         desktop_settings::watch(move |s| monitor.set_desktop(s))
     };
     let focus = focus::spawn();
+    // A MouseTouch Bridge card works by itself; while we run it hands us
+    // what needs a look at the desktop.
+    bridge::spawn(Arc::clone(&shared), Arc::clone(&desktop));
     // Homebrew installs are outside the desktop's search path; add the
     // settings app to the app menu from here (no-op elsewhere).
     desktop::ensure_app_menu_entry();
