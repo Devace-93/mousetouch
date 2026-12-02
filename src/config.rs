@@ -8,7 +8,7 @@ use std::path::{Path, PathBuf};
 
 /// Version written by this build. 1 (or missing) = up to 0.1.12, when
 /// `workspace_swipe.axis` had no `auto` and every file got "horizontal".
-pub const CONFIG_VERSION: u32 = 2;
+pub const CONFIG_VERSION: u32 = 3;
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(default)]
@@ -99,7 +99,10 @@ pub struct WorkspaceSwipe {
     /// 3 = GNOME). `None` means auto-detect from the running desktop.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub synthetic_fingers: Option<u8>,
-    /// Millimetres the fingers must travel before a swipe starts.
+    /// Millimetres the fingers must travel before a swipe starts, in the
+    /// driver's millimetres (26 units each across the mouse, where a real
+    /// millimetre is ~46 units). The default is where macOS starts the same
+    /// swipe on this mouse: ~5 real mm, 230 units.
     pub activation_mm: f64,
     /// Axis the compositor uses for workspace swipes (`auto` = detect).
     pub axis: Axis,
@@ -116,7 +119,7 @@ impl Default for WorkspaceSwipe {
             direction: Direction::Natural,
             sensitivity: 0.4,
             synthetic_fingers: None,
-            activation_mm: 2.0,
+            activation_mm: 9.0,
             axis: Axis::Auto,
             compositor_natural_scroll: None,
         }
@@ -205,14 +208,16 @@ impl Default for Scroll {
 pub struct Taps {
     /// Max duration of a touch to count as a tap.
     pub tap_max_ms: u64,
-    /// Max finger travel during a tap. A fingertip rolling onto the Magic
-    /// Mouse's curved surface reports 7-13 mm of drift, so this is generous;
-    /// `tap_max_lift_speed` is what separates taps from scroll flicks.
+    /// Max finger travel during a tap, in the driver's millimetres (26 units
+    /// each across the mouse). Taps recorded on this mouse move 2-10 units;
+    /// 5 mm is 130 units, the same limit as the MouseTouch Bridge card.
     pub tap_max_mm: f64,
     /// Max finger speed (mm/s) just before lifting. A tapping finger comes to
     /// rest before it leaves; a scroll flick is still moving.
     pub tap_max_lift_speed: f64,
-    /// Max gap between two taps to count as a double tap.
+    /// Longest pause between two taps of a double tap: from the first one
+    /// lifting to the second one touching. macOS takes up to ~160 ms on this
+    /// mouse and never 190 ms or more.
     pub double_tap_ms: u64,
 }
 
@@ -220,9 +225,9 @@ impl Default for Taps {
     fn default() -> Self {
         Self {
             tap_max_ms: 400,
-            tap_max_mm: 15.0,
+            tap_max_mm: 5.0,
             tap_max_lift_speed: 80.0,
-            double_tap_ms: 500,
+            double_tap_ms: 175,
         }
     }
 }
@@ -350,6 +355,20 @@ pub fn migrate(cfg: &mut Config) {
         // swipe could never have worked.
         cfg.workspace_swipe.axis = Axis::Auto;
     }
+    if cfg.version < 3 {
+        // Up to 0.1.16 these were looser, and the double-tap window ran from
+        // lift to lift. A value still at its old default was never a choice:
+        // take the ones measured on macOS. Values someone changed are kept.
+        if cfg.workspace_swipe.activation_mm == 2.0 {
+            cfg.workspace_swipe.activation_mm = 9.0;
+        }
+        if cfg.taps.tap_max_mm == 15.0 {
+            cfg.taps.tap_max_mm = 5.0;
+        }
+        if cfg.taps.double_tap_ms == 500 {
+            cfg.taps.double_tap_ms = 175;
+        }
+    }
     cfg.version = CONFIG_VERSION;
 }
 
@@ -395,7 +414,7 @@ mod tests {
     #[test]
     fn axis_defaults_to_auto_and_old_horizontal_migrates() {
         let text = to_toml(&Config::default()).unwrap();
-        assert!(text.contains("version = 2"), "{text}");
+        assert!(text.contains(&format!("version = {CONFIG_VERSION}")), "{text}");
         assert!(text.contains("axis = \"auto\""), "{text}");
         // 0.1.12 wrote no version and axis = "horizontal" by default.
         let mut old: Config = toml::from_str("[workspace_swipe]\naxis = \"horizontal\"\n").unwrap();

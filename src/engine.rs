@@ -110,6 +110,10 @@ struct Session {
 struct PendingTap {
     fingers: usize,
     deadline: Instant,
+    /// The window closed while a touch that began inside it was still down:
+    /// that touch decides (a second tap makes it a double tap), until it has
+    /// lasted too long to be a tap (`deadline` then).
+    held: bool,
 }
 
 pub struct Engine {
@@ -227,11 +231,19 @@ impl Engine {
 
     /// Time-based work: fire single taps whose double-tap window expired.
     pub fn tick(&mut self, now: Instant) -> Result<()> {
-        if let Some(p) = &self.pending_tap {
+        let tap_max = Duration::from_millis(self.cfg.read().unwrap().taps.tap_max_ms);
+        if let Some(p) = &mut self.pending_tap {
             if now >= p.deadline {
-                let fingers = p.fingers;
-                self.pending_tap = None;
-                self.fire_rule(GestureKind::Tap, fingers, None)?;
+                let second = if p.held { None } else { self.session.as_ref().filter(|s| s.start <= p.deadline) };
+                if let Some(s) = second {
+                    // Settled when that touch ends, or once it is too long for a tap.
+                    p.held = true;
+                    p.deadline = s.start + tap_max;
+                } else {
+                    let fingers = p.fingers;
+                    self.pending_tap = None;
+                    self.fire_rule(GestureKind::Tap, fingers, None)?;
+                }
             }
         }
         if self.scroll.next_deadline().is_some_and(|d| now >= d) {
@@ -494,8 +506,15 @@ impl Engine {
                         scale: None,
                     });
                 }
-                if is_tap {
-                    self.register_tap(s.max_fingers, now, Duration::from_millis(taps.double_tap_ms))?;
+                // A single tap that was waiting on this touch: unless this
+                // one completed a double tap, it happened after all.
+                let mut waiting = self.pending_tap.take_if(|p| p.held);
+                if let Some(p) = waiting.take_if(|p| !is_tap || p.fingers != s.max_fingers) {
+                    self.fire_rule(GestureKind::Tap, p.fingers, None)?; // it came first
+                }
+                let doubled = is_tap && self.register_tap(s.max_fingers, s.start, now, Duration::from_millis(taps.double_tap_ms))?;
+                if let Some(p) = waiting.filter(|_| !doubled) {
+                    self.fire_rule(GestureKind::Tap, p.fingers, None)?;
                 }
             }
             self.last_travel = 0.0;
@@ -715,29 +734,32 @@ impl Engine {
         }
     }
 
-    fn register_tap(&mut self, fingers: usize, now: Instant, window: Duration) -> Result<()> {
+    /// A touch that began at `start` and lifted at `now` was a tap. The
+    /// double-tap window is the pause between the taps: from the first one
+    /// lifting to this one touching. Returns true if it completed a double tap.
+    fn register_tap(&mut self, fingers: usize, start: Instant, now: Instant, window: Duration) -> Result<bool> {
         let cfg = self.cfg.read().unwrap();
         let has_double = cfg.gestures.iter().any(|g| g.enabled && g.kind == GestureKind::DoubleTap && g.fingers as usize == fingers);
         let has_single = cfg.gestures.iter().any(|g| g.enabled && g.kind == GestureKind::Tap && g.fingers as usize == fingers);
         drop(cfg);
 
         if let Some((f, t)) = self.last_tap {
-            if f == fingers && now.duration_since(t) <= window && has_double {
+            if f == fingers && start.saturating_duration_since(t) <= window && has_double {
                 self.last_tap = None;
                 self.pending_tap = None;
                 log::debug!("double tap: {fingers} fingers");
                 self.fire_rule(GestureKind::DoubleTap, fingers, None)?;
-                return Ok(());
+                return Ok(true);
             }
         }
         self.last_tap = Some((fingers, now));
         if has_double {
             // Hold the single tap until the double-tap window closes.
-            self.pending_tap = if has_single { Some(PendingTap { fingers, deadline: now + window }) } else { None };
+            self.pending_tap = if has_single { Some(PendingTap { fingers, deadline: now + window, held: false }) } else { None };
         } else if has_single {
             self.fire_rule(GestureKind::Tap, fingers, None)?;
         }
-        Ok(())
+        Ok(false)
     }
 
     /// Run the first enabled rule matching (kind, fingers, direction).
@@ -1077,5 +1099,11 @@ mod tests {
         assert!(e.last_tap.is_some(), "first tap registered");
         tap(&mut e);
         assert!(e.last_tap.is_none(), "double tap fired and cleared");
+        // A pause longer than the window between two taps: two single taps.
+        tap(&mut e);
+        std::thread::sleep(Duration::from_millis(260));
+        e.tick(Instant::now()).unwrap();
+        tap(&mut e);
+        assert!(e.last_tap.is_some(), "too far apart for a double tap");
     }
 }
