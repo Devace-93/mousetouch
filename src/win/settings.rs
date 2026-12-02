@@ -153,6 +153,8 @@ struct CardSettings {
     gain: f64,
     scroll: f64,
     hires: bool,
+    /// Scroll momentum; `None` on firmware that has none (before 0.18.6).
+    momentum: Option<bool>,
     act: f64,
     boost: f64,
     axis: f64,
@@ -187,6 +189,7 @@ enum Action {
     Edit(Key, f64, f64, f64, String),
     Pick(Combo),
     Autostart(bool),
+    Momentum(bool),
     OpenLog,
     Reset,
     Support,
@@ -493,6 +496,7 @@ impl App {
                 gain: num("gain"),
                 scroll: num("scroll"),
                 hires: num("hires") != 0.0,
+                momentum: f.get("momentum").map(|v| v != "0"),
                 act: num("act"),
                 boost: num("boost"),
                 axis: num("axis"),
@@ -526,7 +530,7 @@ impl App {
             self.send("status");
         } else if let Some(err) = s.strip_prefix("ERR ") {
             self.say(err.to_string());
-        } else if matches!(s.split(' ').next(), Some("SCROLL" | "GAIN" | "AXIS" | "GUARD")) {
+        } else if matches!(s.split(' ').next(), Some("SCROLL" | "MOMENTUM" | "GAIN" | "AXIS" | "GUARD")) {
             self.say(self.t("Saved on the card"));
         }
     }
@@ -600,6 +604,12 @@ impl App {
                     p.autostart = on;
                 }
                 self.send(if on { "app autostart on" } else { "app autostart off" });
+            }
+            Action::Momentum(on) => {
+                if let Some(c) = &mut self.set {
+                    c.momentum = Some(on);
+                }
+                self.send(if on { "momentum 1" } else { "momentum 0" });
             }
             Action::OpenLog => self.send("app open-log"),
             Action::Reset => {
@@ -1075,13 +1085,19 @@ impl App {
             let rows = vec![self.spin("Sensitivity", "Higher = less finger travel per workspace", Key::Gain, c.gain, 0.5, 12.0, 0.25, 2)];
             y = self.group(x, y, width, &self.t("Workspace swipe"), &self.t("Two fingers sideways switch desktops, following your fingers."), rows);
             let mode = self.combo_options(Combo::Mode)[c.hires as usize].1.clone();
-            let rows = vec![
+            let mut rows = vec![
                 self.spin("Speed", "Multiplier on scroll distance", Key::Scroll, c.scroll, 0.05, 5.0, 0.05, 2),
                 row(self.t("Mode"), self.t("One notch at a time, or finer steps when Windows allows"), Ctl::Combo(mode, Combo::Mode)),
                 self.spin("Finger travel before scrolling starts", "In surface units, about 40 per millimetre", Key::Act, c.act, 0.0, 400.0, 1.0, 0),
                 self.spin("Start boost", "Extra speed until the first notch of a touch, so scrolling starts promptly", Key::Boost, c.boost, 1.0, 10.0, 0.5, 1),
                 self.spin("Direction lock", "Below this sideways-to-lengthwise ratio the smaller direction is ignored; 0 = no lock", Key::Axis, c.axis, 0.0, 2.0, 0.05, 2),
             ];
+            if let Some(on) = c.momentum {
+                rows.insert(
+                    1,
+                    row(self.t("Momentum"), self.t("Keep scrolling after the finger lifts, slowing down like macOS"), Ctl::Switch(on, Action::Momentum(!on))),
+                );
+            }
             y = self.group(x, y, width, &self.t("Scrolling"), "", rows);
         }
         let rows = vec![
@@ -1467,7 +1483,7 @@ pub fn run(demo: bool) -> Result<()> {
             (*app).program = Some(Program { version: "0.0.0".into(), autostart: true, log: r"%LOCALAPPDATA%\MouseTouch\mousetouch.log".into() });
             (*app).card = Some("COM7".into());
             (*app).on_line("STATUS ver=0.17.0 mode=hid connected=1 local=00:00:00:00:00:00 mouse=AA:BB:CC:DD:EE:FF searching=0 wdt=0");
-            (*app).on_line("SETTINGS gain=1.25 scroll=0.50 hires=1 act=13 boost=3.0 axis=0.60 guard=20/40");
+            (*app).on_line("SETTINGS gain=1.25 scroll=0.50 hires=1 act=13 boost=3.0 axis=0.60 guard=20/40 momentum=1");
             SetTimer(Some(hwnd), 3, 30, None);
         } else {
             std::thread::spawn(watch);

@@ -31,8 +31,8 @@ use std::time::Duration;
 pub const PORT: u16 = 47613;
 
 /// Card commands the settings window may send. Nothing that reflashes or freezes the card.
-const ALLOWED: [&str; 12] =
-    ["status", "settings", "scroll", "axis", "guard", "gain", "scan", "pair", "connect", "disconnect", "reconnect", "ver"];
+const ALLOWED: [&str; 13] =
+    ["status", "settings", "scroll", "momentum", "axis", "guard", "gain", "scan", "pair", "connect", "disconnect", "reconnect", "ver"];
 
 pub fn port() -> u16 {
     // Testing: a second copy next to the installed one.
