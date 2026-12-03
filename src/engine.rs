@@ -641,26 +641,13 @@ impl Engine {
                         SwipeDir::Up
                     };
                     let desktop = self.desktop.read().unwrap().clone();
-                    let ws_axis = ws.axis.resolve(desktop.workspace_axis);
                     if self.fire_rule(GestureKind::Swipe, n, Some(dir))? {
                         session.gestured = true;
                         session.swipe = SwipeState::Done;
-                    } else if ws.enabled && ws.fingers as usize == n && axis_matches(ws_axis, dir) {
+                    } else if let Some(SwipePlan { fingers, sign, axis, sens }) = plan_swipe(&ws, &desktop, n, dir) {
                         session.gestured = true;
-                        let natural = ws.direction == Direction::Natural;
-                        let compositor_natural = ws.compositor_natural_scroll.unwrap_or(desktop.natural_scroll);
-                        // The compositor already follows the fingers when its
-                        // own natural scrolling is on; otherwise flip.
-                        let sign = if natural != compositor_natural { -1.0 } else { 1.0 };
-                        // With `both`, lock to the direction the fingers took first.
-                        let axis = match ws_axis {
-                            Axis::Both if matches!(dir, SwipeDir::Up | SwipeDir::Down) => Axis::Vertical,
-                            Axis::Both => Axis::Horizontal,
-                            a => a,
-                        };
                         let mut sh = self.shared.lock().unwrap();
-                        sh.touchpad.begin(ws.synthetic_fingers.unwrap_or(desktop.synthetic_fingers) as usize)?;
-                        let sens = ws.sensitivity * desktop.swipe_gain as f64;
+                        sh.touchpad.begin(fingers)?;
                         let (vx, vy) = match axis {
                             Axis::Horizontal => (dx * sens * sign, 0.0),
                             _ => (0.0, dy * sens * sign),
@@ -765,83 +752,132 @@ impl Engine {
         Ok(false)
     }
 
-    /// Run the first enabled rule matching (kind, fingers, direction).
-    /// Returns true if a rule fired.
     fn fire_rule(&mut self, kind: GestureKind, fingers: usize, dir: Option<SwipeDir>) -> Result<bool> {
-        let focused = self.focus.lock().unwrap().clone().unwrap_or_default().to_ascii_lowercase();
-        let action = {
-            let cfg = self.cfg.read().unwrap();
-            let mut candidates = cfg
-                .gestures
-                .iter()
-                .filter(|g| g.enabled && g.kind == kind && g.fingers as usize == fingers && (kind != GestureKind::Swipe || g.direction == dir));
-            // A rule scoped to the focused app wins over a generic one.
-            let scoped = candidates
-                .clone()
-                .find(|g| g.app.as_deref().map_or(false, |a| !focused.is_empty() && focused.contains(&a.to_ascii_lowercase())));
-            scoped.or_else(|| candidates.find(|g| g.app.is_none())).map(|g| (g.action.clone(), g.app.clone()))
-        };
-        if self.monitor.active() {
-            self.monitor.send(&Mon::Rule {
-                ms: self.monitor.now_ms(),
-                kind: kind_name(kind),
-                fingers,
-                dir: dir.map(dir_name),
-                matched: action.is_some(),
-                action: action.as_ref().map(|(a, _)| describe_action(a, &self.desktop.read().unwrap())),
-                app: action.as_ref().and_then(|(_, app)| app.clone()),
-            });
-        }
-        let Some((action, app)) = action else { return Ok(false) };
-        log::info!("gesture {kind:?} {fingers}f {dir:?} app={app:?} -> {action:?}");
-        let toggle_key = format!("{kind:?}/{fingers}/{dir:?}/{app:?}@{focused}");
-        self.run_action(&action, &toggle_key)?;
-        Ok(true)
+        let mouse = &mut self.mouse;
+        fire_rule(&self.cfg, &self.shared, &self.desktop, &self.focus, &self.monitor, kind, fingers, dir, &mut |button| mouse.click(button))
     }
+}
 
-    fn run_action(&mut self, action: &Action, toggle_key: &str) -> Result<()> {
-        match action {
-            Action::Workspaces | Action::Apps => desktop_action(&self.shared, &self.desktop, matches!(action, Action::Apps)),
-            Action::Key { combo } => {
-                if let Err(e) = self.shared.lock().unwrap().keyboard.tap_combo(combo) {
-                    log::error!("key action '{combo}': {e}");
-                }
-            }
-            Action::Toggle { on, off } => {
-                let mut sh = self.shared.lock().unwrap();
-                let pos = sh.toggles.entry(toggle_key.to_string()).or_insert(0);
-                let combo = if *pos % 2 == 0 { on } else { off };
-                *pos += 1;
-                if let Err(e) = sh.keyboard.tap_combo(combo) {
-                    log::error!("toggle action '{combo}': {e}");
-                }
-            }
-            Action::Cycle { steps } => {
-                if steps.is_empty() {
-                    return Ok(());
-                }
-                let mut sh = self.shared.lock().unwrap();
-                let pos = sh.toggles.entry(toggle_key.to_string()).or_insert(0);
-                let combo = &steps[*pos % steps.len()];
-                *pos += 1;
-                log::debug!("cycle step {}/{}: {combo}", *pos, steps.len());
-                if let Err(e) = sh.keyboard.tap_combo(combo) {
-                    log::error!("cycle action '{combo}': {e}");
-                }
-            }
-            Action::Button { button } => {
-                if let Err(e) = self.mouse.click(button) {
-                    log::error!("button action '{button}': {e}");
-                }
-            }
-            Action::Command { command } => {
-                if let Err(e) = std::process::Command::new("sh").arg("-c").arg(command).spawn() {
-                    log::error!("command '{command}': {e}");
-                }
+/// Run the first enabled rule matching (kind, fingers, direction).
+/// Returns true if a rule fired. Outside the engine of one mouse, as a
+/// MouseTouch Bridge card's gestures go through the same rules (`bridge.rs`);
+/// `click` presses a mouse button for `Action::Button`.
+#[allow(clippy::too_many_arguments)]
+pub fn fire_rule(
+    cfg: &RwLock<Config>,
+    shared: &Mutex<Shared>,
+    desktop: &desktop_settings::Shared,
+    focus: &Focus,
+    monitor: &Monitor,
+    kind: GestureKind,
+    fingers: usize,
+    dir: Option<SwipeDir>,
+    click: &mut dyn FnMut(&str) -> Result<()>,
+) -> Result<bool> {
+    let focused = focus.lock().unwrap().clone().unwrap_or_default().to_ascii_lowercase();
+    let action = {
+        let cfg = cfg.read().unwrap();
+        let mut candidates = cfg
+            .gestures
+            .iter()
+            .filter(|g| g.enabled && g.kind == kind && g.fingers as usize == fingers && (kind != GestureKind::Swipe || g.direction == dir));
+        // A rule scoped to the focused app wins over a generic one.
+        let scoped = candidates
+            .clone()
+            .find(|g| g.app.as_deref().map_or(false, |a| !focused.is_empty() && focused.contains(&a.to_ascii_lowercase())));
+        scoped.or_else(|| candidates.find(|g| g.app.is_none())).map(|g| (g.action.clone(), g.app.clone()))
+    };
+    if monitor.active() {
+        monitor.send(&Mon::Rule {
+            ms: monitor.now_ms(),
+            kind: kind_name(kind),
+            fingers,
+            dir: dir.map(dir_name),
+            matched: action.is_some(),
+            action: action.as_ref().map(|(a, _)| describe_action(a, &desktop.read().unwrap())),
+            app: action.as_ref().and_then(|(_, app)| app.clone()),
+        });
+    }
+    let Some((action, app)) = action else { return Ok(false) };
+    log::info!("gesture {kind:?} {fingers}f {dir:?} app={app:?} -> {action:?}");
+    let toggle_key = format!("{kind:?}/{fingers}/{dir:?}/{app:?}@{focused}");
+    run_action(&action, &toggle_key, shared, desktop, click)?;
+    Ok(true)
+}
+
+fn run_action(action: &Action, toggle_key: &str, shared: &Mutex<Shared>, desktop: &desktop_settings::Shared, click: &mut dyn FnMut(&str) -> Result<()>) -> Result<()> {
+    match action {
+        Action::Workspaces | Action::Apps => desktop_action(shared, desktop, matches!(action, Action::Apps)),
+        Action::Key { combo } => {
+            if let Err(e) = shared.lock().unwrap().keyboard.tap_combo(combo) {
+                log::error!("key action '{combo}': {e}");
             }
         }
-        Ok(())
+        Action::Toggle { on, off } => {
+            let mut sh = shared.lock().unwrap();
+            let pos = sh.toggles.entry(toggle_key.to_string()).or_insert(0);
+            let combo = if *pos % 2 == 0 { on } else { off };
+            *pos += 1;
+            if let Err(e) = sh.keyboard.tap_combo(combo) {
+                log::error!("toggle action '{combo}': {e}");
+            }
+        }
+        Action::Cycle { steps } => {
+            if steps.is_empty() {
+                return Ok(());
+            }
+            let mut sh = shared.lock().unwrap();
+            let pos = sh.toggles.entry(toggle_key.to_string()).or_insert(0);
+            let combo = &steps[*pos % steps.len()];
+            *pos += 1;
+            log::debug!("cycle step {}/{}: {combo}", *pos, steps.len());
+            if let Err(e) = sh.keyboard.tap_combo(combo) {
+                log::error!("cycle action '{combo}': {e}");
+            }
+        }
+        Action::Button { button } => {
+            if let Err(e) = click(button) {
+                log::error!("button action '{button}': {e}");
+            }
+        }
+        Action::Command { command } => {
+            if let Err(e) = std::process::Command::new("sh").arg("-c").arg(command).spawn() {
+                log::error!("command '{command}': {e}");
+            }
+        }
     }
+    Ok(())
+}
+
+/// How a workspace swipe that began towards `dir` is replayed on the virtual
+/// touchpad, or `None` if the settings want no swipe for it.
+pub struct SwipePlan {
+    /// Synthetic contacts the desktop expects.
+    pub fingers: usize,
+    /// -1 when the desktop would take the contacts the other way.
+    pub sign: f64,
+    pub axis: Axis,
+    /// Touchpad millimetres per millimetre of finger travel.
+    pub sens: f64,
+}
+
+pub fn plan_swipe(ws: &crate::config::WorkspaceSwipe, desktop: &DesktopSettings, n: usize, dir: SwipeDir) -> Option<SwipePlan> {
+    let ws_axis = ws.axis.resolve(desktop.workspace_axis);
+    if !(ws.enabled && ws.fingers as usize == n && axis_matches(ws_axis, dir)) {
+        return None;
+    }
+    let natural = ws.direction == Direction::Natural;
+    let compositor_natural = ws.compositor_natural_scroll.unwrap_or(desktop.natural_scroll);
+    // The compositor already follows the fingers when its own natural
+    // scrolling is on; otherwise flip.
+    let sign = if natural != compositor_natural { -1.0 } else { 1.0 };
+    // With `both`, lock to the direction the fingers took first.
+    let axis = match ws_axis {
+        Axis::Both if matches!(dir, SwipeDir::Up | SwipeDir::Down) => Axis::Vertical,
+        Axis::Both => Axis::Horizontal,
+        a => a,
+    };
+    Some(SwipePlan { fingers: ws.synthetic_fingers.unwrap_or(desktop.synthetic_fingers) as usize, sign, axis, sens: ws.sensitivity * desktop.swipe_gain as f64 })
 }
 
 /// Show the workspaces, or the applications (`apps`), with the shortcut the
