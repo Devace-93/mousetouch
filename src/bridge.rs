@@ -3,19 +3,23 @@
 //! touchpad and a serial port).
 //!
 //! The card recognises the gestures itself and works with no program on the
-//! computer. What it cannot do is look at the desktop: on GNOME the shortcut
-//! that shows the applications does not close them again, and the card can
-//! only guess whether they are open; the shortcut of the overview is Super on
-//! GNOME and Super+W on COSMIC; and the side a workspace swipe goes to follows
-//! the desktop's "natural scrolling" switch for touchpads. While this daemon
-//! runs it tells the card to hand the taps over and which way the swipe goes
-//! (`host <mask>`, repeated as a heartbeat); the card then reports the taps
-//! (`EV tap3`, `EV dtap2`) and the same actions as with a mouse paired
-//! straight to the computer run here. When the daemon stops, the heartbeat
-//! stops and the card goes back to deciding by itself.
+//! computer, but what a gesture should do depends on the desktop: the
+//! shortcut of the overview, whether the applications are already shown, how
+//! many fingers and how much travel switch a workspace, and to which side.
+//! So while this daemon runs the card only says what happened and the daemon
+//! does it, the same way as for a mouse paired straight to the computer:
 //!
-//! A card with firmware older than 0.18.7 knows only the three-finger tap and
-//! ignores the rest of the mask.
+//! - `EV tap3`, `EV dtap2`: the three-finger tap and the two-finger double tap
+//!   run the matching `[[gesture]]` rule of the configuration;
+//! - `EV swipe begin`, `EV swipe <dx>`..., `EV swipe end`: the two-finger
+//!   sideways swipe (`dx` in the mouse's units) runs a swipe rule or is
+//!   replayed on the virtual touchpad as `[workspace_swipe]` says.
+//!
+//! The daemon asks for them with `host <mask>`, repeated as a heartbeat; when
+//! it stops, the card goes back to doing everything itself. A card with older
+//! firmware ignores the bits it does not know and keeps those gestures: up to
+//! 0.18.6 it hands over only the three-finger tap, 0.18.7 also the double tap
+//! and takes the side of its own swipe from us, 0.18.8 hands over the swipe.
 //!
 //! No serial crate (the release is a static musl binary): the port is a plain
 //! fd set up with termios, with DTR asserted — the card neither talks nor
@@ -30,9 +34,12 @@ use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex, RwLock};
 use std::time::{Duration, Instant};
 
-use crate::config::{Config, Direction};
+use crate::config::{Axis, Config, Direction, GestureKind, SwipeDir};
 use crate::desktop_settings;
-use crate::engine::{self, Shared};
+use crate::engine::{self, Shared, SwipePlan};
+use crate::focus::Focus;
+use crate::monitor::Monitor;
+use crate::virt::VirtualMouse;
 
 const VID: &str = "2e8a";
 const PID: &str = "000e";
@@ -40,8 +47,14 @@ const PID: &str = "000e";
 const HOST_TAP3: u32 = 0x01;
 /// The two-finger double tap (`EV dtap2`); bit 1 is the Windows live view.
 const HOST_DTAP2: u32 = 0x04;
-/// Not a gesture: the card's workspace swipe goes the other way.
+/// Not a gesture: the card's own workspace swipe goes the other way (for
+/// firmware that does not hand the swipe over).
 const HOST_SWIPE_REV: u32 = 0x08;
+/// The two-finger sideways swipe (`EV swipe ...`).
+const HOST_SWIPE: u32 = 0x10;
+/// The mouse's units per millimetre as the kernel driver declares them, which
+/// is what `[workspace_swipe]` is measured in (see `config.rs`).
+const UNITS_PER_MM: f64 = 26.0;
 /// The card forgets the mask a few seconds after the last `host` line.
 const HEARTBEAT: Duration = Duration::from_secs(2);
 const RETRY: Duration = Duration::from_secs(1);
@@ -156,19 +169,29 @@ fn host_mask(config: &RwLock<Config>, desktop: &desktop_settings::Shared) -> u32
 }
 
 fn swipe_mask(natural: bool, compositor_natural: bool) -> u32 {
-    HOST_TAP3 | HOST_DTAP2 | if natural != compositor_natural { HOST_SWIPE_REV } else { 0 }
+    HOST_TAP3 | HOST_DTAP2 | HOST_SWIPE | if natural != compositor_natural { HOST_SWIPE_REV } else { 0 }
+}
+
+/// What the daemon works with, handed to the card's thread.
+pub struct Host {
+    pub shared: Arc<Mutex<Shared>>,
+    pub desktop: desktop_settings::Shared,
+    pub config: Arc<RwLock<Config>>,
+    pub focus: Focus,
+    pub monitor: Monitor,
 }
 
 /// Look for a card for as long as the daemon runs and attend to it.
-pub fn spawn(shared: Arc<Mutex<Shared>>, desktop: desktop_settings::Shared, config: Arc<RwLock<Config>>) {
+pub fn spawn(host: Host) {
     std::thread::spawn(move || {
         // A card that cannot be opened is reported once, and not at the first
         // failures: right after it is plugged in the port exists before udev
         // has let the user open it.
         let mut failures = 0u32;
+        let mut gestures = Gestures { host, mouse: None, swipe: Swipe::Idle };
         loop {
             if let Some(path) = find_port() {
-                match serve(&path, &shared, &desktop, &config) {
+                match gestures.serve(&path) {
                     Ok(()) => failures = 0,
                     Err(e) => {
                         failures += 1;
@@ -179,6 +202,7 @@ pub fn spawn(shared: Arc<Mutex<Shared>>, desktop: desktop_settings::Shared, conf
                         }
                     }
                 }
+                gestures.swipe_end();
             } else {
                 failures = 0;
             }
@@ -187,55 +211,142 @@ pub fn spawn(shared: Arc<Mutex<Shared>>, desktop: desktop_settings::Shared, conf
     });
 }
 
-/// Returns `Ok` when the card went away after having been attended.
-fn serve(path: &Path, shared: &Mutex<Shared>, desktop: &desktop_settings::Shared, config: &RwLock<Config>) -> Result<()> {
-    let mut port = Port::open(path)?;
-    log::info!("bridge card on {}", path.display());
-    port.send("status")?;
-    let mut beat = Instant::now() - HEARTBEAT;
-    let mut sent = 0;
-    loop {
-        // Also at once when it changes (the swipe direction, from the
-        // settings of the desktop or our own).
-        let mask = host_mask(config, desktop);
-        if mask != sent || beat.elapsed() >= HEARTBEAT {
-            if port.send(&format!("host {mask}")).is_err() {
-                break;
-            }
-            beat = Instant::now();
-            sent = mask;
-        }
-        let line = match port.line() {
-            Ok(Some(line)) => line,
-            Ok(None) => {
-                // Unplugged cards read as end-of-file forever instead of failing.
-                if !path.exists() {
+/// `EV swipe 12` -> 12.
+fn swipe_step(line: &str) -> Option<i32> {
+    line.strip_prefix("EV swipe ")?.trim().parse().ok()
+}
+
+enum Swipe {
+    Idle,
+    /// The card said a swipe began; its first step tells the side.
+    Begun,
+    /// Replaying on the virtual touchpad.
+    Workspace(SwipePlan),
+    /// A swipe rule fired, or the settings want nothing: wait for the end.
+    Done,
+}
+
+struct Gestures {
+    host: Host,
+    /// For `button` actions; made the first time one runs.
+    mouse: Option<VirtualMouse>,
+    swipe: Swipe,
+}
+
+impl Gestures {
+    /// Returns `Ok` when the card went away after having been attended.
+    fn serve(&mut self, path: &Path) -> Result<()> {
+        let mut port = Port::open(path)?;
+        log::info!("bridge card on {}", path.display());
+        port.send("status")?;
+        let mut beat = Instant::now() - HEARTBEAT;
+        let mut sent = 0;
+        loop {
+            // Also at once when it changes (the swipe direction, from the
+            // settings of the desktop or our own).
+            let mask = host_mask(&self.host.config, &self.host.desktop);
+            if mask != sent || beat.elapsed() >= HEARTBEAT {
+                if port.send(&format!("host {mask}")).is_err() {
                     break;
                 }
-                continue;
+                beat = Instant::now();
+                sent = mask;
             }
-            Err(_) => break,
+            let line = match port.line() {
+                Ok(Some(line)) => line,
+                Ok(None) => {
+                    // Unplugged cards read as end-of-file forever instead of failing.
+                    if !path.exists() {
+                        break;
+                    }
+                    continue;
+                }
+                Err(_) => break,
+            };
+            if let Some(dx) = swipe_step(&line) {
+                self.swipe_step(dx);
+            } else if line == "EV swipe begin" {
+                self.swipe_end();
+                self.swipe = Swipe::Begun;
+            } else if line == "EV swipe end" {
+                self.swipe_end();
+            } else if line == "EV tap3" {
+                self.rule(GestureKind::Tap, 3, None);
+            } else if line == "EV dtap2" {
+                self.rule(GestureKind::DoubleTap, 2, None);
+            } else if let Some(os) = status_os(&line) {
+                // Set up for Windows (it was last plugged in there, and no udev
+                // rule switched it): the card leaves the bus and comes back as
+                // what Linux expects, so this port goes away.
+                if os != "linux" {
+                    log::info!("bridge card was set up for {os}: switching it to Linux (it re-plugs its USB side)");
+                    port.send("os linux")?;
+                }
+            } else if let Some(text) = line.strip_prefix("ERR ") {
+                log::debug!("bridge card: {text}");
+            }
+        }
+        log::info!("bridge card gone");
+        Ok(())
+    }
+
+    /// Run the rule for a gesture the card saw; true if there was one.
+    fn rule(&mut self, kind: GestureKind, fingers: usize, dir: Option<SwipeDir>) -> bool {
+        let mouse = &mut self.mouse;
+        let mut click = |button: &str| -> Result<()> {
+            if mouse.is_none() {
+                *mouse = Some(VirtualMouse::new("MouseTouch Bridge", evdev::InputId::new(evdev::BusType::BUS_USB, 0x2e8a, 0x000e, 0))?);
+                // The compositor needs a moment to pick the new device up.
+                std::thread::sleep(Duration::from_millis(300));
+            }
+            mouse.as_mut().unwrap().click(button)
         };
-        if line == "EV tap3" {
-            log::info!("bridge card: 3-finger tap -> apps");
-            engine::desktop_action(shared, desktop, true);
-        } else if line == "EV dtap2" {
-            log::info!("bridge card: 2-finger double tap -> workspaces");
-            engine::desktop_action(shared, desktop, false);
-        } else if let Some(os) = status_os(&line) {
-            // Set up for Windows (it was last plugged in there, and no udev
-            // rule switched it): the card leaves the bus and comes back as
-            // what Linux expects, so this port goes away.
-            if os != "linux" {
-                log::info!("bridge card was set up for {os}: switching it to Linux (it re-plugs its USB side)");
-                port.send("os linux")?;
+        let h = &self.host;
+        match engine::fire_rule(&h.config, &h.shared, &h.desktop, &h.focus, &h.monitor, kind, fingers, dir, &mut click) {
+            Ok(fired) => fired,
+            Err(e) => {
+                log::error!("bridge card gesture: {e:#}");
+                false
             }
-        } else if let Some(text) = line.strip_prefix("ERR ") {
-            log::debug!("bridge card: {text}");
         }
     }
-    log::info!("bridge card gone");
-    Ok(())
+
+    /// `dx`: sideways finger travel since the last step, in the mouse's units.
+    fn swipe_step(&mut self, dx: i32) {
+        if matches!(self.swipe, Swipe::Begun) {
+            let dir = if dx > 0 { SwipeDir::Right } else { SwipeDir::Left };
+            self.swipe = Swipe::Done;
+            if !self.rule(GestureKind::Swipe, 2, Some(dir)) {
+                let ws = self.host.config.read().unwrap().workspace_swipe.clone();
+                let desktop = self.host.desktop.read().unwrap().clone();
+                // The card only sees sideways swipes.
+                if let Some(plan) = engine::plan_swipe(&ws, &desktop, 2, dir).filter(|p| p.axis == Axis::Horizontal) {
+                    match self.host.shared.lock().unwrap().touchpad.begin(plan.fingers) {
+                        Ok(()) => {
+                            log::debug!("bridge card: workspace swipe begin, dir {dir:?}");
+                            self.swipe = Swipe::Workspace(plan);
+                        }
+                        Err(e) => log::error!("bridge card swipe: {e:#}"),
+                    }
+                }
+            }
+        }
+        if let Swipe::Workspace(plan) = &self.swipe {
+            let mm = dx as f64 / UNITS_PER_MM * plan.sens * plan.sign;
+            if let Err(e) = self.host.shared.lock().unwrap().touchpad.move_by(mm, 0.0) {
+                log::error!("bridge card swipe: {e:#}");
+            }
+        }
+    }
+
+    /// Lift the synthetic fingers; also when the card goes away half way.
+    fn swipe_end(&mut self) {
+        if let Swipe::Workspace(_) = std::mem::replace(&mut self.swipe, Swipe::Idle) {
+            if let Err(e) = self.host.shared.lock().unwrap().touchpad.end() {
+                log::error!("bridge card swipe: {e:#}");
+            }
+        }
+    }
 }
 
 #[cfg(test)]
@@ -255,10 +366,19 @@ mod tests {
     #[test]
     fn swipe_is_reversed_when_the_desktop_would_take_it_the_other_way() {
         // COSMIC out of the box: natural scrolling off for touchpads.
-        assert_eq!(swipe_mask(true, false), 0x0d);
-        assert_eq!(swipe_mask(true, true), 0x05);
-        assert_eq!(swipe_mask(false, true), 0x0d);
-        assert_eq!(swipe_mask(false, false), 0x05);
+        assert_eq!(swipe_mask(true, false), 0x1d);
+        assert_eq!(swipe_mask(true, true), 0x15);
+        assert_eq!(swipe_mask(false, true), 0x1d);
+        assert_eq!(swipe_mask(false, false), 0x15);
+    }
+
+    #[test]
+    fn swipe_steps_are_parsed() {
+        assert_eq!(swipe_step("EV swipe -37"), Some(-37));
+        assert_eq!(swipe_step("EV swipe 4"), Some(4));
+        assert_eq!(swipe_step("EV swipe begin"), None);
+        assert_eq!(swipe_step("EV swipe end"), None);
+        assert_eq!(swipe_step("EV tap3"), None);
     }
 
     #[test]

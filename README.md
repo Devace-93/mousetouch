@@ -420,6 +420,19 @@ through it (`MOUSETOUCH_FAKE_NAME` renames it so only a test config matches).
 also emulates scrolling, custom device names and IDs; `tools/VM-TESTING.md`
 is the checklist for trying a release on other distros in VMs.
 
+## With a MouseTouch Bridge card
+
+A [MouseTouch Bridge](https://github.com/Devace-93/mousetouch-bridge) card
+plugged into this computer recognizes the gestures itself, but what each one
+does is up to the daemon while it runs: the card reports the three-finger tap,
+the two-finger double tap and the two-finger sideways swipe, and the daemon
+runs the same `[[gesture]]` rules and `[workspace_swipe]` settings as for a
+mouse paired straight to the computer. So the shortcuts, the swipe's
+sensitivity and its direction are whatever the configuration (or the settings
+app) says, on any desktop. Without the daemon the card falls back to its own
+built-in actions. Needs card firmware 0.18.8 or later; older firmware keeps the
+gestures it does not know how to hand over.
+
 ## Windows
 
 There is no Windows driver. On Windows the mouse goes through a
