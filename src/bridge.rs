@@ -3,13 +3,19 @@
 //! touchpad and a serial port).
 //!
 //! The card recognises the gestures itself and works with no program on the
-//! computer. What it cannot do is look at the screen: on GNOME the shortcut
+//! computer. What it cannot do is look at the desktop: on GNOME the shortcut
 //! that shows the applications does not close them again, and the card can
-//! only guess whether they are open. While this daemon runs it tells the card
-//! to hand the three-finger tap over (`host <mask>`, repeated as a
-//! heartbeat); the card then reports the tap (`EV tap3`) and the same action
-//! as with a mouse paired straight to the computer runs here. When the daemon
-//! stops, the heartbeat stops and the card goes back to deciding by itself.
+//! only guess whether they are open; the shortcut of the overview is Super on
+//! GNOME and Super+W on COSMIC; and the side a workspace swipe goes to follows
+//! the desktop's "natural scrolling" switch for touchpads. While this daemon
+//! runs it tells the card to hand the taps over and which way the swipe goes
+//! (`host <mask>`, repeated as a heartbeat); the card then reports the taps
+//! (`EV tap3`, `EV dtap2`) and the same actions as with a mouse paired
+//! straight to the computer run here. When the daemon stops, the heartbeat
+//! stops and the card goes back to deciding by itself.
+//!
+//! A card with firmware older than 0.18.7 knows only the three-finger tap and
+//! ignores the rest of the mask.
 //!
 //! No serial crate (the release is a static musl binary): the port is a plain
 //! fd set up with termios, with DTR asserted — the card neither talks nor
@@ -21,9 +27,10 @@ use std::io::{Read, Write};
 use std::os::unix::ffi::OsStrExt;
 use std::os::unix::io::FromRawFd;
 use std::path::{Path, PathBuf};
-use std::sync::{Arc, Mutex};
+use std::sync::{Arc, Mutex, RwLock};
 use std::time::{Duration, Instant};
 
+use crate::config::{Config, Direction};
 use crate::desktop_settings;
 use crate::engine::{self, Shared};
 
@@ -31,6 +38,10 @@ const VID: &str = "2e8a";
 const PID: &str = "000e";
 /// Gestures taken over from the card (bits of `host <mask>`).
 const HOST_TAP3: u32 = 0x01;
+/// The two-finger double tap (`EV dtap2`); bit 1 is the Windows live view.
+const HOST_DTAP2: u32 = 0x04;
+/// Not a gesture: the card's workspace swipe goes the other way.
+const HOST_SWIPE_REV: u32 = 0x08;
 /// The card forgets the mask a few seconds after the last `host` line.
 const HEARTBEAT: Duration = Duration::from_secs(2);
 const RETRY: Duration = Duration::from_secs(1);
@@ -135,8 +146,21 @@ fn status_os(line: &str) -> Option<&str> {
     line.strip_prefix("STATUS ")?.split_whitespace().find_map(|t| t.strip_prefix("os="))
 }
 
+/// What to ask of the card. Its swipe moves the contacts with the fingers,
+/// which a desktop with natural scrolling on follows and one with it off
+/// takes the other way: the same rule as the engine's own swipe.
+fn host_mask(config: &RwLock<Config>, desktop: &desktop_settings::Shared) -> u32 {
+    let ws = config.read().unwrap().workspace_swipe.clone();
+    let compositor_natural = ws.compositor_natural_scroll.unwrap_or(desktop.read().unwrap().natural_scroll);
+    swipe_mask(ws.direction == Direction::Natural, compositor_natural)
+}
+
+fn swipe_mask(natural: bool, compositor_natural: bool) -> u32 {
+    HOST_TAP3 | HOST_DTAP2 | if natural != compositor_natural { HOST_SWIPE_REV } else { 0 }
+}
+
 /// Look for a card for as long as the daemon runs and attend to it.
-pub fn spawn(shared: Arc<Mutex<Shared>>, desktop: desktop_settings::Shared) {
+pub fn spawn(shared: Arc<Mutex<Shared>>, desktop: desktop_settings::Shared, config: Arc<RwLock<Config>>) {
     std::thread::spawn(move || {
         // A card that cannot be opened is reported once, and not at the first
         // failures: right after it is plugged in the port exists before udev
@@ -144,7 +168,7 @@ pub fn spawn(shared: Arc<Mutex<Shared>>, desktop: desktop_settings::Shared) {
         let mut failures = 0u32;
         loop {
             if let Some(path) = find_port() {
-                match serve(&path, &shared, &desktop) {
+                match serve(&path, &shared, &desktop, &config) {
                     Ok(()) => failures = 0,
                     Err(e) => {
                         failures += 1;
@@ -164,17 +188,22 @@ pub fn spawn(shared: Arc<Mutex<Shared>>, desktop: desktop_settings::Shared) {
 }
 
 /// Returns `Ok` when the card went away after having been attended.
-fn serve(path: &Path, shared: &Mutex<Shared>, desktop: &desktop_settings::Shared) -> Result<()> {
+fn serve(path: &Path, shared: &Mutex<Shared>, desktop: &desktop_settings::Shared, config: &RwLock<Config>) -> Result<()> {
     let mut port = Port::open(path)?;
     log::info!("bridge card on {}", path.display());
     port.send("status")?;
     let mut beat = Instant::now() - HEARTBEAT;
+    let mut sent = 0;
     loop {
-        if beat.elapsed() >= HEARTBEAT {
-            if port.send(&format!("host {HOST_TAP3}")).is_err() {
+        // Also at once when it changes (the swipe direction, from the
+        // settings of the desktop or our own).
+        let mask = host_mask(config, desktop);
+        if mask != sent || beat.elapsed() >= HEARTBEAT {
+            if port.send(&format!("host {mask}")).is_err() {
                 break;
             }
             beat = Instant::now();
+            sent = mask;
         }
         let line = match port.line() {
             Ok(Some(line)) => line,
@@ -190,6 +219,9 @@ fn serve(path: &Path, shared: &Mutex<Shared>, desktop: &desktop_settings::Shared
         if line == "EV tap3" {
             log::info!("bridge card: 3-finger tap -> apps");
             engine::desktop_action(shared, desktop, true);
+        } else if line == "EV dtap2" {
+            log::info!("bridge card: 2-finger double tap -> workspaces");
+            engine::desktop_action(shared, desktop, false);
         } else if let Some(os) = status_os(&line) {
             // Set up for Windows (it was last plugged in there, and no udev
             // rule switched it): the card leaves the bus and comes back as
@@ -218,6 +250,15 @@ mod tests {
         assert_eq!(status_os(&status), Some("windows"));
         assert_eq!(take_line(&mut buf), None);
         assert_eq!(buf, b"part");
+    }
+
+    #[test]
+    fn swipe_is_reversed_when_the_desktop_would_take_it_the_other_way() {
+        // COSMIC out of the box: natural scrolling off for touchpads.
+        assert_eq!(swipe_mask(true, false), 0x0d);
+        assert_eq!(swipe_mask(true, true), 0x05);
+        assert_eq!(swipe_mask(false, true), 0x0d);
+        assert_eq!(swipe_mask(false, false), 0x05);
     }
 
     #[test]

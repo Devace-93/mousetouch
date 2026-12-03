@@ -199,7 +199,7 @@ fn run(config_path: &Path) -> Result<()> {
     let focus = focus::spawn();
     // A MouseTouch Bridge card works by itself; while we run it hands us
     // what needs a look at the desktop.
-    bridge::spawn(Arc::clone(&shared), Arc::clone(&desktop));
+    bridge::spawn(Arc::clone(&shared), Arc::clone(&desktop), Arc::clone(&cfg));
     // Homebrew installs are outside the desktop's search path; add the
     // settings app to the app menu from here (no-op elsewhere).
     desktop::ensure_app_menu_entry();
