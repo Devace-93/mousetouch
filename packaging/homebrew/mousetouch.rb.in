@@ -39,6 +39,9 @@ class Mousetouch < Formula
         sudo install -Dm644 #{opt_pkgshare}/60-mousetouch.rules /etc/udev/rules.d/60-mousetouch.rules
         sudo install -Dm644 #{opt_pkgshare}/mousetouch.conf /etc/modules-load.d/mousetouch.conf
         sudo modprobe uinput && sudo udevadm control --reload-rules && sudo udevadm trigger
+      Upgrading from 0.1.16 or older: run the first and the last of those lines
+      again. The rule now covers the serial port of a MouseTouch Bridge card,
+      and `brew upgrade` does not reinstall it.
       Then start it in the background:
         brew services start mousetouch
       After `brew upgrade` the running daemon restarts itself (0.1.10 and later;
