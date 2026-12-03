@@ -1,12 +1,13 @@
 post_install() {
   modprobe uinput 2>/dev/null || true
   udevadm control --reload-rules 2>/dev/null || true
-  udevadm trigger --subsystem-match=input --subsystem-match=hidraw --subsystem-match=misc 2>/dev/null || true
+  udevadm trigger --subsystem-match=input --subsystem-match=hidraw --subsystem-match=misc --subsystem-match=tty 2>/dev/null || true
   echo ">> Enable the daemon for your user:  systemctl --user enable --now mousetouch"
 }
 
 post_upgrade() {
   udevadm control --reload-rules 2>/dev/null || true
+  udevadm trigger --subsystem-match=input --subsystem-match=hidraw --subsystem-match=misc --subsystem-match=tty 2>/dev/null || true
   echo ">> Restart the daemon:  systemctl --user restart mousetouch"
 }
 
