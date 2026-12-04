@@ -430,8 +430,10 @@ runs the same `[[gesture]]` rules and `[workspace_swipe]` settings as for a
 mouse paired straight to the computer. So the shortcuts, the swipe's
 sensitivity and its direction are whatever the configuration (or the settings
 app) says, on any desktop. Without the daemon the card falls back to its own
-built-in actions. Needs card firmware 0.18.8 or later; older firmware keeps the
-gestures it does not know how to hand over.
+built-in actions. The scroll stays with the card and is natural on both axes;
+the daemon tells it when the desktop's own "natural scrolling" switch for mice
+is on, so the two do not cancel out. Needs card firmware 0.18.9 or later; older
+firmware keeps what it does not know how to hand over.
 
 ## Windows
 

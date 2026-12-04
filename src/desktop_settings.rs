@@ -37,6 +37,11 @@ pub struct DesktopSettings {
     pub synthetic_fingers: u8,
     /// The compositor's touchpad "natural scrolling" switch.
     pub natural_scroll: bool,
+    /// The same switch for mice. Nothing here uses it for a mouse paired
+    /// straight to the computer (the desktop applies it to our virtual
+    /// mouse); a MouseTouch Bridge card scrolls the natural way by itself and
+    /// has to be told when the desktop will do it (`bridge.rs`).
+    pub mouse_natural_scroll: bool,
     /// Shortcut that shows the workspaces.
     pub workspaces_combo: String,
     /// Shortcut that shows every installed application.
@@ -89,6 +94,7 @@ impl DesktopSettings {
             desktop,
             synthetic_fingers,
             natural_scroll: false,
+            mouse_natural_scroll: false,
             workspaces_combo: workspaces_combo.into(),
             apps_combo: apps_combo.into(),
             workspace_axis,
@@ -446,6 +452,9 @@ fn detect_gnome(s: &mut DesktopSettings, gs: &Gsettings) {
     if let Some(v) = gsettings("org.gnome.desktop.peripherals.touchpad", "natural-scroll") {
         s.natural_scroll = v == "true";
     }
+    if let Some(v) = gsettings("org.gnome.desktop.peripherals.mouse", "natural-scroll") {
+        s.mouse_natural_scroll = v == "true";
+    }
     // The bare Super key opens the overview through mutter's overlay key;
     // when that is unset the shell's own binding is what works.
     let overlay = gsettings("org.gnome.mutter", "overlay-key").and_then(|v| first_quoted(&v));
@@ -470,6 +479,9 @@ fn detect_pantheon(s: &mut DesktopSettings, gs: &Gsettings) {
     let gsettings = |schema: &str, key: &str| gs.get(schema, key);
     if let Some(v) = gsettings("org.gnome.desktop.peripherals.touchpad", "natural-scroll") {
         s.natural_scroll = v == "true";
+    }
+    if let Some(v) = gsettings("org.gnome.desktop.peripherals.mouse", "natural-scroll") {
+        s.mouse_natural_scroll = v == "true";
     }
     // Gala reuses mutter's `show-desktop` for its multitasking view and
     // `panel-main-menu` for the applications menu.
@@ -511,7 +523,8 @@ pub fn pantheon_swipe_fingers(three: Option<&str>, four: Option<&str>) -> Option
 // ---------------------------------------------------------------------------
 
 fn detect_cosmic(s: &mut DesktopSettings) {
-    s.natural_scroll = cosmic_natural_scroll();
+    s.natural_scroll = cosmic_natural_scroll("input_touchpad");
+    s.mouse_natural_scroll = cosmic_natural_scroll("input_default");
     if let Some(axis) = cosmic_workspace_axis() {
         s.workspace_axis = axis;
     }
@@ -520,9 +533,11 @@ fn detect_cosmic(s: &mut DesktopSettings) {
     accept(shortcuts.get("System(AppLibrary)").cloned(), &mut s.apps_combo);
 }
 
-fn cosmic_natural_scroll() -> bool {
-    let mut candidates = vec![config_home().join("cosmic/com.system76.CosmicComp/v1/input_touchpad")];
-    candidates.extend(data_dirs().into_iter().map(|d| d.join("cosmic/com.system76.CosmicComp/v1/input_touchpad")));
+/// `file`: `input_touchpad`, or `input_default` for every other pointer.
+fn cosmic_natural_scroll(file: &str) -> bool {
+    let rel = format!("cosmic/com.system76.CosmicComp/v1/{file}");
+    let mut candidates = vec![config_home().join(&rel)];
+    candidates.extend(data_dirs().into_iter().map(|d| d.join(&rel)));
     for p in candidates {
         if let Ok(text) = std::fs::read_to_string(&p) {
             // RON: `natural_scroll: Some(true)` / `natural_scroll: None`
@@ -648,12 +663,27 @@ fn combo_from_cosmic_binding(binding: &str) -> Option<String> {
 // KDE: kglobalshortcutsrc / kcminputrc
 // ---------------------------------------------------------------------------
 
+/// KDE keeps the switch per device: the `[Libinput][...][MouseTouch Bridge ...]`
+/// group of the card's mouse.
+fn kde_card_natural_scroll(kcminputrc: &str) -> bool {
+    let mut card = false;
+    for line in kcminputrc.lines().map(str::trim) {
+        if line.starts_with('[') {
+            card = line.contains("MouseTouch Bridge");
+        } else if card && line == "NaturalScroll=true" {
+            return true;
+        }
+    }
+    false
+}
+
 fn detect_kde(s: &mut DesktopSettings) {
     let cfg = config_home();
     if let Ok(text) = std::fs::read_to_string(cfg.join("kcminputrc")) {
         // libinput touchpad settings live in a per-device [Libinput][...]
         // group; the key only appears for touchpads.
         s.natural_scroll = text.lines().any(|l| l.trim() == "NaturalScroll=true");
+        s.mouse_natural_scroll = kde_card_natural_scroll(&text);
     }
     if let Ok(text) = std::fs::read_to_string(cfg.join("kglobalshortcutsrc")) {
         accept(kde_shortcut(&text, "kwin", "Overview").and_then(|k| combo_from_kde_key(&k)), &mut s.workspaces_combo);

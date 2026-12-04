@@ -21,6 +21,11 @@
 //! 0.18.6 it hands over only the three-finger tap, 0.18.7 also the double tap
 //! and takes the side of its own swipe from us, 0.18.8 hands over the swipe.
 //!
+//! The scroll stays with the card (it is a USB mouse wheel) and is natural on
+//! both axes. From 0.18.9 the card can be told to turn the wheel the plain
+//! way, which we do when the desktop's "natural scrolling" switch for mice is
+//! on: it would turn the card's natural wheel back around.
+//!
 //! No serial crate (the release is a static musl binary): the port is a plain
 //! fd set up with termios, with DTR asserted — the card neither talks nor
 //! listens until it is.
@@ -52,6 +57,11 @@ const HOST_DTAP2: u32 = 0x04;
 const HOST_SWIPE_REV: u32 = 0x08;
 /// The two-finger sideways swipe (`EV swipe ...`).
 const HOST_SWIPE: u32 = 0x10;
+/// Not a gesture: the wheel turns as on a plain mouse instead of the natural
+/// way. Asked for when the desktop's "natural scrolling" switch for mice is
+/// on, which would turn a wheel that is already natural back around: either
+/// way the scroll, vertical and horizontal, ends up natural.
+const HOST_SCROLL_PLAIN: u32 = 0x20;
 /// The mouse's units per millimetre as the kernel driver declares them, which
 /// is what `[workspace_swipe]` is measured in (see `config.rs`).
 const UNITS_PER_MM: f64 = 26.0;
@@ -164,12 +174,17 @@ fn status_os(line: &str) -> Option<&str> {
 /// takes the other way: the same rule as the engine's own swipe.
 fn host_mask(config: &RwLock<Config>, desktop: &desktop_settings::Shared) -> u32 {
     let ws = config.read().unwrap().workspace_swipe.clone();
-    let compositor_natural = ws.compositor_natural_scroll.unwrap_or(desktop.read().unwrap().natural_scroll);
-    swipe_mask(ws.direction == Direction::Natural, compositor_natural)
+    let d = desktop.read().unwrap();
+    let compositor_natural = ws.compositor_natural_scroll.unwrap_or(d.natural_scroll);
+    mask(ws.direction == Direction::Natural, compositor_natural, d.mouse_natural_scroll)
 }
 
-fn swipe_mask(natural: bool, compositor_natural: bool) -> u32 {
-    HOST_TAP3 | HOST_DTAP2 | HOST_SWIPE | if natural != compositor_natural { HOST_SWIPE_REV } else { 0 }
+fn mask(natural: bool, compositor_natural: bool, mouse_natural: bool) -> u32 {
+    HOST_TAP3
+        | HOST_DTAP2
+        | HOST_SWIPE
+        | if natural != compositor_natural { HOST_SWIPE_REV } else { 0 }
+        | if mouse_natural { HOST_SCROLL_PLAIN } else { 0 }
 }
 
 /// What the daemon works with, handed to the card's thread.
@@ -366,10 +381,16 @@ mod tests {
     #[test]
     fn swipe_is_reversed_when_the_desktop_would_take_it_the_other_way() {
         // COSMIC out of the box: natural scrolling off for touchpads.
-        assert_eq!(swipe_mask(true, false), 0x1d);
-        assert_eq!(swipe_mask(true, true), 0x15);
-        assert_eq!(swipe_mask(false, true), 0x1d);
-        assert_eq!(swipe_mask(false, false), 0x15);
+        assert_eq!(mask(true, false, false), 0x1d);
+        assert_eq!(mask(true, true, false), 0x15);
+        assert_eq!(mask(false, true, false), 0x1d);
+        assert_eq!(mask(false, false, false), 0x15);
+    }
+
+    #[test]
+    fn wheel_is_plain_when_the_desktop_scrolls_mice_the_natural_way() {
+        assert_eq!(mask(true, true, true), 0x35);
+        assert_eq!(mask(true, true, false) & HOST_SCROLL_PLAIN, 0);
     }
 
     #[test]
