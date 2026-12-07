@@ -102,7 +102,9 @@ pub struct WorkspaceSwipe {
     /// Millimetres the fingers must travel before a swipe starts, in the
     /// driver's millimetres (26 units each across the mouse, where a real
     /// millimetre is ~46 units). The default is where macOS starts the same
-    /// swipe on this mouse: ~5 real mm, 230 units.
+    /// swipe on this mouse: ~5 real mm, 230 units. The travel must also be
+    /// clearly along one axis (`engine::SWIPE_AXIS_RATIO`); a diagonal
+    /// drift waits until it is.
     pub activation_mm: f64,
     /// Axis the compositor uses for workspace swipes (`auto` = detect).
     pub axis: Axis,
