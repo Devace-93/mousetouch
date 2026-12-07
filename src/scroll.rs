@@ -181,13 +181,7 @@ impl ScrollGate {
             }
         };
         // The finger is on the mouse again: whatever was coasting stops.
-        if self.axes.iter().any(|g| g.coast.is_some()) {
-            for g in &mut self.axes {
-                g.coast = None;
-                g.acc = 0.0;
-            }
-            self.next_frame = None;
-        }
+        self.stop();
         let speed = if cfg.speed > 0.0 { cfg.speed } else { 1.0 };
         let g = &mut self.axes[axis];
         g.trim(now);
@@ -269,6 +263,16 @@ impl ScrollGate {
         }
         if coasting {
             self.next_frame = Some(now);
+        }
+    }
+
+    /// End any coasting at once, dropping what was still to come.
+    pub fn stop(&mut self) {
+        if self.next_frame.take().is_some() {
+            for g in &mut self.axes {
+                g.coast = None;
+                g.acc = 0.0;
+            }
         }
     }
 
@@ -589,6 +593,31 @@ mod tests {
         out.clear();
         gate.tick(clk.step(8), &cfg, &mut out);
         assert!(out.is_empty());
+    }
+
+    #[test]
+    fn stop_ends_the_coast_and_the_next_scroll_still_works() {
+        let cfg = Scroll { direction_debounce: false, acceleration: 0.0, ..base() };
+        let mut gate = ScrollGate::new();
+        let mut out = Vec::new();
+        let mut clk = Clock::new();
+        for _ in 0..10 {
+            gate.feed(wheel_hi(150), clk.step(11), &cfg, &mut out);
+        }
+        out.clear();
+        gate.lift(clk.step(5), &cfg);
+        gate.tick(clk.step(8), &cfg, &mut out);
+        assert!(total(&out, HI) > 0, "coasting");
+        out.clear();
+        gate.stop();
+        assert!(gate.next_deadline().is_none(), "stopped");
+        gate.tick(clk.step(8), &cfg, &mut out);
+        assert!(out.is_empty(), "nothing left over");
+        // Not coasting: stop does nothing, and a finger scrolls as before.
+        gate.stop();
+        gate.reset();
+        gate.feed(wheel_hi(150), clk.step(11), &cfg, &mut out);
+        assert_eq!(total(&out, HI), 150);
     }
 
     #[test]
