@@ -363,6 +363,13 @@ Known cases, in the order they tend to happen to someone coming from a Mac:
   config written by an older version keeps `mode = "notches"`; switch it in
   Settings → Scrolling. Terminals and a few toolkits only understand whole
   notches and scroll faster in smooth mode: pick *Whole notches* there.
+- *Scrolling and gestures stop, but the pointer and clicks still work*:
+  the mouse has left multitouch mode, often after sleep or a Bluetooth
+  blip, and only a reconnect brings it back. The daemon notices (the mouse
+  keeps moving but its reports carry no fingers) and runs `bluetoothctl
+  disconnect` and `connect` for it, at most once every five minutes; the
+  journal says "no touch data ... the mouse left multitouch mode". By hand:
+  `bluetoothctl disconnect <address>; bluetoothctl connect <address>`.
 - *Swipe goes the wrong way*: flip **Direction**, or set *Desktop touchpad
   natural scrolling* explicitly.
 - *Nothing happens on swipe*: check the desktop handles 4-finger (or
