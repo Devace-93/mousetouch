@@ -7,6 +7,7 @@ use crate::desktop_settings::{self, DesktopSettings};
 use crate::focus::Focus;
 use crate::hidraw::RawTouch;
 use crate::monitor::{Event as Mon, Finger, Monitor};
+use crate::modifiers::CtrlWatch;
 use crate::scroll::ScrollGate;
 use crate::virt::{VirtualKeyboard, VirtualMouse, VirtualTouchpad};
 use anyhow::Result;
@@ -154,6 +155,8 @@ pub struct Engine {
     scroll: ScrollGate,
     /// Scratch buffer for events the gate releases.
     scroll_out: Vec<InputEvent>,
+    /// Ctrl ends a momentum glide, so it cannot zoom (see modifiers.rs).
+    ctrl: CtrlWatch,
     /// Live event stream for the settings app (see monitor.rs).
     monitor: Monitor,
 }
@@ -193,6 +196,7 @@ impl Engine {
             hidraw_mode: false,
             scroll: ScrollGate::new(),
             scroll_out: Vec::new(),
+            ctrl: CtrlWatch::new(),
             monitor,
         }
     }
@@ -248,6 +252,10 @@ impl Engine {
                     self.fire_rule(GestureKind::Tap, fingers, None)?;
                 }
             }
+        }
+        if self.scroll.next_deadline().is_some_and(|d| now >= d) && self.ctrl.held(now) {
+            log::debug!("scroll momentum: stopped, Ctrl is held");
+            self.scroll.stop();
         }
         if self.scroll.next_deadline().is_some_and(|d| now >= d) {
             let scroll_cfg = self.cfg.read().unwrap().scroll.clone();

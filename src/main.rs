@@ -39,6 +39,7 @@ mod discover;
 mod engine;
 mod focus;
 mod hidraw;
+mod modifiers;
 mod monitor;
 mod scroll;
 mod virt;

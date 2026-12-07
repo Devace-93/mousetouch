@@ -249,7 +249,9 @@ sensitivity = 1.5       # zoom aggressiveness
 # Fast movement scrolls further (acceleration) and a finger that lifts while
 # moving leaves the page coasting (momentum), the way macOS does it. Apple
 # publishes neither curve for the Magic Mouse; the decay is their documented
-# scroll-view deceleration rate, the acceleration ramp is ours.
+# scroll-view deceleration rate, the acceleration ramp is ours. Pressing Ctrl
+# ends a glide, so a shortcut typed while the page coasts (Ctrl+S) cannot
+# zoom; this reads the keyboards, so it needs the `input` group.
 [scroll]
 direction_debounce = true
 debounce_units = 40     # raise if a scroll still starts backwards, lower if it starts late

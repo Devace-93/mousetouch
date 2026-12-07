@@ -91,16 +91,7 @@ fn has_touch_axes(d: &Device) -> bool {
 /// could not be used.
 pub fn scan(device_match: &str) -> Scan {
     let mut out = Scan::default();
-    let Ok(entries) = std::fs::read_dir("/dev/input") else { return out };
-    let mut events: Vec<(String, PathBuf)> = entries
-        .flatten()
-        .filter_map(|e| {
-            let name = e.file_name().to_str()?.to_string();
-            name.starts_with("event").then(|| (name, e.path()))
-        })
-        .collect();
-    events.sort();
-    for (event, path) in events {
+    for (event, path) in event_nodes() {
         match sysfs_id(&event) {
             Some(id) => {
                 if !is_candidate(&id.name, id.vendor, id.product, device_match) {
@@ -128,6 +119,20 @@ pub fn scan(device_match: &str) -> Scan {
     out.devices.sort_by_key(|(p, _)| event_number(p));
     out.unusable.sort_by_key(|u| event_number(&u.path));
     out
+}
+
+/// Every `/dev/input/event*` node, as (`eventN`, path), sorted by name.
+pub fn event_nodes() -> Vec<(String, PathBuf)> {
+    let Ok(entries) = std::fs::read_dir("/dev/input") else { return Vec::new() };
+    let mut events: Vec<(String, PathBuf)> = entries
+        .flatten()
+        .filter_map(|e| {
+            let name = e.file_name().to_str()?.to_string();
+            name.starts_with("event").then(|| (name, e.path()))
+        })
+        .collect();
+    events.sort();
+    events
 }
 
 fn path_for_open(event: &str) -> PathBuf {
