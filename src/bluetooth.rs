@@ -104,6 +104,16 @@ fn bluetoothctl(args: &[&str]) -> Result<String> {
     Ok(strip_ansi(&text))
 }
 
+/// The last line of bluetoothctl output that reports a failure, if any.
+fn failure_line(out: &str) -> Option<&str> {
+    out.lines().rfind(|l| l.contains("Failed") || l.contains("Error")).map(str::trim)
+}
+
+/// The last line of bluetoothctl output that reports a failure, or `default`.
+fn failure(out: &str, default: &str) -> String {
+    failure_line(out).unwrap_or(default).to_string()
+}
+
 fn strip_ansi(s: &str) -> String {
     let mut out = String::with_capacity(s.len());
     let mut chars = s.chars().peekable();
@@ -164,6 +174,25 @@ pub fn info(addr: &str) -> Result<BtDevice> {
         }
     }
     Ok(d)
+}
+
+/// Disconnect and connect again: hid-magicmouse sets the mouse up afresh,
+/// multitouch mode included (see `watchdog.rs`).
+pub fn reconnect(addr: &str) -> Result<()> {
+    // A failed disconnect must not pass: `connect` on a mouse that is still
+    // connected says "Connection successful" and nothing would change.
+    let out = bluetoothctl(&["disconnect", addr])?;
+    if let Some(line) = failure_line(&out) {
+        bail!("{line}");
+    }
+    // Let BlueZ finish the disconnect; the mouse also reconnects by itself
+    // once it notices, and then `connect` just reports success.
+    std::thread::sleep(Duration::from_secs(2));
+    let out = bluetoothctl(&["connect", addr])?;
+    if !out.contains("Connection successful") && !info(addr)?.connected {
+        bail!("{}", failure(&out, "connect failed"));
+    }
+    Ok(())
 }
 
 /// Discover for `seconds`, then return every mouse that is switched on and
@@ -301,7 +330,7 @@ fn pair_trust_connect(addr: &str) -> Result<()> {
             last_err.clear();
             break;
         }
-        last_err = out.lines().filter(|l| l.contains("Failed") || l.contains("Error")).last().unwrap_or("pairing failed").trim().to_string();
+        last_err = failure(&out, "pairing failed");
         std::thread::sleep(Duration::from_secs(2));
     }
     if !last_err.is_empty() {
@@ -330,6 +359,13 @@ mod tests {
     #[test]
     fn strips_colour_codes() {
         assert_eq!(strip_ansi("[\x1b[0;93mCHG\x1b[0m] Device AA Paired: yes"), "[CHG] Device AA Paired: yes");
+    }
+
+    #[test]
+    fn failure_is_the_last_failing_line() {
+        let out = "Attempting to connect to AA\nFailed to connect: org.bluez.Error.InProgress\n  Failed to connect: org.bluez.Error.Failed  \n";
+        assert_eq!(failure(out, "connect failed"), "Failed to connect: org.bluez.Error.Failed");
+        assert_eq!(failure("Attempting to connect to AA\n", "connect failed"), "connect failed");
     }
 
     fn parse(text: &str) -> BtDevice {

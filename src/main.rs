@@ -42,11 +42,12 @@ mod hidraw;
 mod monitor;
 mod scroll;
 mod virt;
+mod watchdog;
 
 use anyhow::{Context, Result};
 use config::Config;
 use engine::{AxisInfo, Engine, Shared};
-use evdev::{AbsoluteAxisCode, Device};
+use evdev::{AbsoluteAxisCode, BusType, Device};
 use std::collections::{HashMap, HashSet};
 use std::io::Read;
 use std::os::fd::AsRawFd;
@@ -396,6 +397,11 @@ fn serve_device(
         source,
     }));
 
+    // Only a Bluetooth mouse read through hidraw can be watched and
+    // reconnected (see watchdog.rs); `uniq` is its Bluetooth address.
+    let bt_addr = dev.unique_name().filter(|u| dev.input_id().bus_type() == BusType::BUS_BLUETOOTH && u.len() == 17).map(str::to_string);
+    let mut watchdog = (raw.is_some() && bt_addr.is_some()).then(|| watchdog::TouchWatchdog::new(Instant::now()));
+
     let fd = dev.as_raw_fd();
     let raw_fd = raw.as_ref().map(|f| f.as_raw_fd()).unwrap_or(-1);
     let mut report = [0u8; 256];
@@ -426,6 +432,9 @@ fn serve_device(
                 match dev.fetch_events() {
                     Ok(events) => {
                         for ev in events {
+                            if let Some(w) = &mut watchdog {
+                                w.event(&ev);
+                            }
                             engine.handle(ev)?;
                         }
                     }
@@ -443,6 +452,9 @@ fn serve_device(
                         Ok(0) => break,
                         Ok(len) => {
                             if hidraw::parse_report(&report[..len], &mut touches) {
+                                if let Some(w) = &mut watchdog {
+                                    w.touch(Instant::now());
+                                }
                                 log::trace!("hid report: {touches:?}");
                                 engine.handle_touch_frame(&touches)?;
                             }
@@ -453,7 +465,13 @@ fn serve_device(
                 }
             }
         }
-        engine.tick(Instant::now())?;
+        let now = Instant::now();
+        if let (Some(w), Some(addr)) = (&mut watchdog, &bt_addr) {
+            if w.stalled(now) {
+                watchdog::reconnect(addr, now);
+            }
+        }
+        engine.tick(now)?;
     }
 }
 
