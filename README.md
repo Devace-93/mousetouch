@@ -51,12 +51,14 @@ daemon:
    multitouch events when hidraw is not accessible; note that the popular DKMS
    build of `hid-magicmouse` (4.18+magicmouse2) reports every finger in slot 0,
    so the hidraw path is what makes gestures reliable there.
-3. Tracks the fingers on the surface. When two fingers travel along the axis
-   the desktop switches workspaces on (detected, see *Axis* below) it puts
-   **four synthetic fingers** on a virtual touchpad and replays the motion.
-   The compositor sees an ordinary 4-finger touchpad swipe and runs its own
-   workspace animation: it follows the fingers, pauses when they pause, goes
-   back when they go back, and uses the release velocity to settle.
+3. Tracks the fingers on the surface. When two fingers travel clearly along
+   the axis the desktop switches workspaces on (detected, see *Axis* below;
+   a diagonal drift, as resting fingers make when the hand grips the mouse,
+   does not count), it puts **four synthetic fingers** on a virtual
+   touchpad and replays the motion. The compositor sees an ordinary 4-finger
+   touchpad swipe and runs its own workspace animation: it follows the
+   fingers, pauses when they pause, goes back when they go back, and uses the
+   release velocity to settle.
    When two fingers move apart or together it replays **two contacts
    spreading** instead, which libinput reports as a pinch and the compositor
    forwards to the focused app as native pinch zoom.

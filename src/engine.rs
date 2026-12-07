@@ -16,6 +16,12 @@ use std::sync::{Arc, Mutex, RwLock};
 use std::time::{Duration, Instant};
 
 const MAX_SLOTS: usize = 16;
+/// A swipe starts only once the fingers have travelled this many times
+/// further along one axis than across it (about 27 degrees either side).
+/// Two fingers resting on the mouse drift a little as the hand grips it,
+/// often diagonally; without this, a drift that was barely more sideways
+/// than up or down started a workspace swipe.
+const SWIPE_AXIS_RATIO: f64 = 2.0;
 
 /// Calibration of one multitouch axis of the real device.
 #[derive(Debug, Clone, Copy)]
@@ -632,14 +638,7 @@ impl Engine {
                     session.scale = (spread.max(0.5) / sep0.max(0.5)).powf(pinch.sensitivity);
                     log::debug!("pinch begin: {n} fingers, spread {sep0:.1} -> {spread:.1} mm");
                     self.monitor_gesture_begin("pinch", n, None);
-                } else if dist >= ws.activation_mm {
-                    let dir = if dx.abs() >= dy.abs() {
-                        if dx > 0.0 { SwipeDir::Right } else { SwipeDir::Left }
-                    } else if dy > 0.0 {
-                        SwipeDir::Down
-                    } else {
-                        SwipeDir::Up
-                    };
+                } else if let Some(dir) = (dist >= ws.activation_mm).then(|| swipe_dir(dx, dy)).flatten() {
                     let desktop = self.desktop.read().unwrap().clone();
                     if self.fire_rule(GestureKind::Swipe, n, Some(dir))? {
                         session.gestured = true;
@@ -859,6 +858,19 @@ pub struct SwipePlan {
     pub axis: Axis,
     /// Touchpad millimetres per millimetre of finger travel.
     pub sens: f64,
+}
+
+/// The direction of a swipe that travelled (`dx`, `dy`), or `None` while
+/// the travel is not clearly along one axis (see `SWIPE_AXIS_RATIO`): the
+/// swipe then waits, and starts if the fingers go on along an axis.
+fn swipe_dir(dx: f64, dy: f64) -> Option<SwipeDir> {
+    if dx.abs() >= SWIPE_AXIS_RATIO * dy.abs() {
+        Some(if dx > 0.0 { SwipeDir::Right } else { SwipeDir::Left })
+    } else if dy.abs() >= SWIPE_AXIS_RATIO * dx.abs() {
+        Some(if dy > 0.0 { SwipeDir::Down } else { SwipeDir::Up })
+    } else {
+        None
+    }
 }
 
 pub fn plan_swipe(ws: &crate::config::WorkspaceSwipe, desktop: &DesktopSettings, n: usize, dir: SwipeDir) -> Option<SwipePlan> {
@@ -1089,6 +1101,99 @@ mod tests {
             }
         }
         assert!(matches!(e.session.as_ref().unwrap().swipe, SwipeState::Pinch { .. }), "pinch should be running");
+    }
+
+    #[test]
+    fn swipe_direction_needs_one_axis_to_dominate() {
+        assert_eq!(swipe_dir(-10.0, 1.0), Some(SwipeDir::Left));
+        assert_eq!(swipe_dir(10.0, 5.0), Some(SwipeDir::Right)); // exactly 2:1
+        assert_eq!(swipe_dir(1.0, 10.0), Some(SwipeDir::Down));
+        assert_eq!(swipe_dir(-4.0, -9.0), Some(SwipeDir::Up));
+        assert_eq!(swipe_dir(10.0, 6.0), None);
+        assert_eq!(swipe_dir(-7.0, 7.0), None);
+    }
+
+    #[test]
+    fn diagonal_drift_waits_until_the_fingers_go_sideways() {
+        let mut e = engine();
+        let fingers = |e: &mut Engine, x: i32, y: i32| {
+            for ev in [
+                abs(AbsoluteAxisCode::ABS_MT_SLOT, 0),
+                abs(AbsoluteAxisCode::ABS_MT_POSITION_X, x),
+                abs(AbsoluteAxisCode::ABS_MT_POSITION_Y, y),
+                abs(AbsoluteAxisCode::ABS_MT_SLOT, 1),
+                abs(AbsoluteAxisCode::ABS_MT_POSITION_X, 300 + x),
+                abs(AbsoluteAxisCode::ABS_MT_POSITION_Y, y),
+                syn(),
+            ] {
+                e.handle(ev).unwrap();
+            }
+        };
+        for ev in [
+            abs(AbsoluteAxisCode::ABS_MT_SLOT, 0),
+            abs(AbsoluteAxisCode::ABS_MT_TRACKING_ID, 1),
+            abs(AbsoluteAxisCode::ABS_MT_POSITION_X, 0),
+            abs(AbsoluteAxisCode::ABS_MT_POSITION_Y, 0),
+            abs(AbsoluteAxisCode::ABS_MT_SLOT, 1),
+            abs(AbsoluteAxisCode::ABS_MT_TRACKING_ID, 2),
+            abs(AbsoluteAxisCode::ABS_MT_POSITION_X, 300),
+            abs(AbsoluteAxisCode::ABS_MT_POSITION_Y, 0),
+            syn(),
+        ] {
+            e.handle(ev).unwrap();
+        }
+        // About 2 mm left and 2 mm along the mouse per step (Y counts ~22.6
+        // units per mm once corrected): 14 mm of travel at 45 degrees, past
+        // the activation distance, but no swipe.
+        for step in 1..=5 {
+            fingers(&mut e, -52 * step, 45 * step);
+        }
+        assert!(matches!(e.session.as_ref().unwrap().swipe, SwipeState::Armed), "a diagonal drift must not start a swipe");
+        // The fingers go on to the left only: 30 mm sideways against 10 mm
+        // along, clearly a horizontal swipe.
+        for step in 6..=15 {
+            fingers(&mut e, -52 * step, 225);
+        }
+        assert!(matches!(e.session.as_ref().unwrap().swipe, SwipeState::Workspace { .. }), "swipe should be running");
+    }
+
+    #[test]
+    fn vertical_swipe_axis_is_judged_on_corrected_travel() {
+        // Vertical workspaces (COSMIC's default): about 3 mm sideways and
+        // 3.3 driver mm along the mouse, which is 10 mm once corrected. Read
+        // raw it is a diagonal; corrected it is clearly a swipe down.
+        let mut e = engine();
+        e.cfg.write().unwrap().workspace_swipe.axis = Axis::Vertical;
+        for ev in [
+            abs(AbsoluteAxisCode::ABS_MT_SLOT, 0),
+            abs(AbsoluteAxisCode::ABS_MT_TRACKING_ID, 1),
+            abs(AbsoluteAxisCode::ABS_MT_POSITION_X, 0),
+            abs(AbsoluteAxisCode::ABS_MT_POSITION_Y, 0),
+            abs(AbsoluteAxisCode::ABS_MT_SLOT, 1),
+            abs(AbsoluteAxisCode::ABS_MT_TRACKING_ID, 2),
+            abs(AbsoluteAxisCode::ABS_MT_POSITION_X, 300),
+            abs(AbsoluteAxisCode::ABS_MT_POSITION_Y, 0),
+            syn(),
+        ] {
+            e.handle(ev).unwrap();
+        }
+        for step in 1..=5 {
+            for ev in [
+                abs(AbsoluteAxisCode::ABS_MT_SLOT, 0),
+                abs(AbsoluteAxisCode::ABS_MT_POSITION_X, 16 * step),
+                abs(AbsoluteAxisCode::ABS_MT_POSITION_Y, 46 * step),
+                abs(AbsoluteAxisCode::ABS_MT_SLOT, 1),
+                abs(AbsoluteAxisCode::ABS_MT_POSITION_X, 300 + 16 * step),
+                abs(AbsoluteAxisCode::ABS_MT_POSITION_Y, 46 * step),
+                syn(),
+            ] {
+                e.handle(ev).unwrap();
+            }
+        }
+        assert!(
+            matches!(e.session.as_ref().unwrap().swipe, SwipeState::Workspace { axis: Axis::Vertical, .. }),
+            "vertical swipe should be running"
+        );
     }
 
     #[test]
